@@ -703,12 +703,15 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
   }
 
   async function loadImpact(path: string) {
+    impactInfo = { path, blast: 0, neighbors: [] };
+    paintInspector();
     try {
       const res = await fetch(
         `/api/impact?path=${encodeURIComponent(path)}&depth=2`
       );
       if (!res.ok) return;
       const d = await res.json();
+      if (selectedPath !== path) return; // stale
       impactInfo = {
         path: d.matched || path,
         blast: d.blast_radius ?? 0,

@@ -20,6 +20,7 @@ def build_cochange_from_store(
     max_nodes: int = 80,
     min_edge_weight: int = 1,
     path_prefix: str | None = None,
+    force_include: list[str] | None = None,
 ) -> dict[str, Any]:
     """Aggregate co-change edges from indexed commit_files."""
     # Recent commits by authored_at
@@ -55,7 +56,7 @@ def build_cochange_from_store(
                 )
             }
         )
-        # Cap pairs per commit for huge commits
+        # Cap pairs per commit for huge commits (keep highest degree later via force)
         if len(paths) > 40:
             paths = paths[:40]
         for p in paths:
@@ -65,6 +66,19 @@ def build_cochange_from_store(
                 pair[(a, b)] += 1
 
     top = [p for p, _ in sorted(degree.items(), key=lambda x: -x[1])[:max_nodes]]
+    # Always keep seed paths so impact walk is not empty for cold files
+    for seed in force_include or []:
+        if not seed:
+            continue
+        if seed in degree and seed not in top:
+            top.append(seed)
+        else:
+            for p in degree:
+                if p == seed or p.startswith(seed.rstrip("/") + "/"):
+                    if p not in top:
+                        top.append(p)
+                    if len(top) >= max_nodes + 20:
+                        break
     top_set = set(top)
     nodes = []
     for p in top:
@@ -121,6 +135,7 @@ def impact_walk(
             "edges": [],
             "depth": depth,
             "direction": direction,
+            "blast_radius": 0,
         }
 
     # resolve seed: exact, then prefix, then substring
@@ -141,6 +156,7 @@ def impact_walk(
             "edges": [],
             "depth": depth,
             "direction": direction,
+            "blast_radius": 0,
             "note": "no matching path in co-change graph; try a hotter path",
         }
 
@@ -256,19 +272,29 @@ def query_impact(
     depth: int = 2,
     max_commits: int = 800,
 ) -> dict[str, Any]:
-    graph = build_cochange_from_store(store, max_commits=max_commits, max_nodes=100)
+    graph = build_cochange_from_store(
+        store,
+        max_commits=max_commits,
+        max_nodes=100,
+        force_include=[path],
+    )
     walk = impact_walk(graph, path, depth=depth)
     # related events touching seed or impact nodes
     seed = walk.get("matched") or path
-    impact_ids = {n["id"] for n in walk.get("nodes") or []}
+    impact_ids = sorted({n["id"] for n in walk.get("nodes") or []})
+    impact_set = set(impact_ids)
+    impact_sample = impact_ids[:20]
     events = []
     for ev in store.query_timeline(limit=200).get("events") or []:
         paths = ev.get("paths") or []
         if any(
             p == seed
             or p.startswith(seed.rstrip("/") + "/")
-            or p in impact_ids
-            or any(p == iid or p.startswith(iid.rstrip("/") + "/") for iid in list(impact_ids)[:20])
+            or p in impact_set
+            or any(
+                p == iid or p.startswith(iid.rstrip("/") + "/")
+                for iid in impact_sample
+            )
             for p in paths
         ):
             events.append(
@@ -283,6 +309,7 @@ def query_impact(
             break
     return {
         **walk,
+        "blast_radius": int(walk.get("blast_radius") or 0),
         "graph_stats": {
             "nodes": len(graph.get("nodes") or []),
             "edges": len(graph.get("edges") or []),

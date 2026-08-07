@@ -326,9 +326,13 @@ def serve_report(
 
             if path == "/api/impact":
                 fpath = (qs.get("path") or [""])[0]
-                depth = int((qs.get("depth") or ["2"])[0] or 2)
                 if not fpath:
                     self._json(400, {"error": "path required"})
+                    return
+                try:
+                    depth = int((qs.get("depth") or ["2"])[0] or 2)
+                except ValueError:
+                    self._json(400, {"error": "depth must be an integer"})
                     return
                 if not has_store:
                     self._json(503, {"error": "index store missing; run init"})

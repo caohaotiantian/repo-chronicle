@@ -59,14 +59,28 @@ LAYER_COLORS: dict[str, str] = {
 }
 
 
+def _segment_matches(seg: str, pat: str) -> bool:
+    """Exact segment or plural; avoid startswith false positives (doc⊂docker)."""
+    if seg == pat or seg == pat + "s":
+        return True
+    # allow hyphen/underscore compounds: api-handler, user_service
+    if f"-{pat}" in f"-{seg}" or f"_{pat}" in f"_{seg}":
+        parts = seg.replace("-", "_").split("_")
+        return pat in parts or (pat + "s") in parts
+    return False
+
+
 def match_layer(path: str) -> dict[str, str]:
     """Return {id, name, color} for a file/module path."""
     normalized = path.replace("\\", "/").lower()
     segments = [s for s in normalized.split("/") if s]
+    # strip extension on last segment for matching
+    if segments and "." in segments[-1]:
+        segments = segments[:-1] + [segments[-1].rsplit(".", 1)[0]]
     for patterns, layer_id, layer_name in LAYER_PATTERNS:
         for seg in segments:
             for pat in patterns:
-                if seg == pat or seg == pat + "s" or seg.startswith(pat):
+                if _segment_matches(seg, pat):
                     return {
                         "id": layer_id,
                         "name": layer_name,

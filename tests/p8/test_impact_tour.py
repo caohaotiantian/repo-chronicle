@@ -52,6 +52,10 @@ def test_layers() -> None:
     assert match_layer("src/api/routes.py")["id"] == "api"
     assert match_layer("src/service/core.py")["id"] == "service"
     assert match_layer("tests/test_x.py")["id"] == "test"
+    # startswith false-positive guards
+    assert match_layer("deploy/docker/compose.yml")["id"] == "config"
+    assert match_layer("docs/readme.md")["id"] == "docs"
+    assert match_layer("src/application/main.py")["id"] != "api"
 
 
 def test_impact_tour_pipeline(tmp_path: Path) -> None:
@@ -74,7 +78,15 @@ def test_impact_tour_pipeline(tmp_path: Path) -> None:
 
         full = query_impact(store, "src/service", depth=2)
         assert "nodes" in full
+        assert "blast_radius" in full
         assert "related_events" in full
+        # seed force-include: cold-ish path still matches when present
+        cold = query_impact(store, "src/service/core.py", depth=2)
+        assert cold.get("matched") is not None
+        assert "blast_radius" in cold
+
+        empty_shape = impact_walk({"nodes": [], "edges": []}, "nope")
+        assert empty_shape["blast_radius"] == 0
 
         tour = build_evolution_tour(store, max_steps=8)
         assert tour["step_count"] >= 1
