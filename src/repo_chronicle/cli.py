@@ -221,6 +221,80 @@ def query_search(
             typer.echo(f"{h['kind']} {h['id']}: {h['title']}")
 
 
+@query_app.command("impact")
+def query_impact(
+    file_path: str = typer.Option(..., "--file", help="Seed file or directory path"),
+    path: Optional[Path] = typer.Option(None, "--path", help="Repository root"),
+    depth: int = typer.Option(2, "--depth", help="Co-change BFS depth"),
+    json_out: bool = typer.Option(True, "--json/--text"),
+) -> None:
+    """Co-change impact blast radius from a path (no AST)."""
+    repo = _repo(path)
+    try:
+        data = query_api.query_impact(repo, file_path, depth=depth)
+    except FileNotFoundError as e:
+        if json_out:
+            emit_error("query.impact", "not_initialized", str(e))
+        raise typer.Exit(1) from e
+    if json_out:
+        emit_success("query.impact", data)
+    else:
+        typer.echo(
+            f"seed={data.get('matched') or data.get('seed')} "
+            f"blast={data.get('blast_radius')} depth={depth}"
+        )
+        for n in (data.get("nodes") or [])[:20]:
+            typer.echo(
+                f"  hop={n.get('hop')} {n.get('path')} "
+                f"score={n.get('impact_score')} layer={n.get('layer')}"
+            )
+
+
+@query_app.command("tour")
+def query_tour(
+    path: Optional[Path] = typer.Option(None, "--path"),
+    max_steps: int = typer.Option(12, "--max-steps"),
+    json_out: bool = typer.Option(True, "--json/--text"),
+) -> None:
+    """Rule-based evolution guided tour (epochs + key events)."""
+    repo = _repo(path)
+    try:
+        data = query_api.query_tour(repo, max_steps=max_steps)
+    except FileNotFoundError as e:
+        if json_out:
+            emit_error("query.tour", "not_initialized", str(e))
+        raise typer.Exit(1) from e
+    if json_out:
+        emit_success("query.tour", data)
+    else:
+        for s in data.get("steps") or []:
+            typer.echo(f"{s['order']}. [{s['kind']}] {s['title']}")
+
+
+@query_app.command("cochange")
+def query_cochange(
+    path: Optional[Path] = typer.Option(None, "--path"),
+    max_nodes: int = typer.Option(60, "--max-nodes"),
+    json_out: bool = typer.Option(True, "--json/--text"),
+) -> None:
+    """Global co-change graph + communities + layer legend."""
+    repo = _repo(path)
+    try:
+        data = query_api.query_cochange(repo, max_nodes=max_nodes)
+    except FileNotFoundError as e:
+        if json_out:
+            emit_error("query.cochange", "not_initialized", str(e))
+        raise typer.Exit(1) from e
+    if json_out:
+        emit_success("query.cochange", data)
+    else:
+        typer.echo(
+            f"nodes={len(data.get('nodes') or [])} "
+            f"edges={len(data.get('edges') or [])} "
+            f"communities={len(data.get('communities') or [])}"
+        )
+
+
 @app.command("export")
 def export_cmd(
     path: Optional[Path] = typer.Option(None, "--path"),

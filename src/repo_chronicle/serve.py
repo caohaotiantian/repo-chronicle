@@ -14,6 +14,7 @@ from repo_chronicle.api_explore import decision_detail, event_detail, get_diff
 from repo_chronicle.config import chronicle_dir, db_path
 from repo_chronicle.envload import load_project_env
 from repo_chronicle.export.bundle import export_report
+from repo_chronicle.query_api import query_cochange, query_impact, query_tour
 from repo_chronicle.store.db import Store
 
 
@@ -323,6 +324,44 @@ def serve_report(
                     self._json(500, {"error": str(e)})
                 return
 
+            if path == "/api/impact":
+                fpath = (qs.get("path") or [""])[0]
+                depth = int((qs.get("depth") or ["2"])[0] or 2)
+                if not fpath:
+                    self._json(400, {"error": "path required"})
+                    return
+                if not has_store:
+                    self._json(503, {"error": "index store missing; run init"})
+                    return
+                try:
+                    data = query_impact(repo_path, fpath, depth=depth)
+                    self._json(200, {"ok": True, **data})
+                except Exception as e:  # noqa: BLE001
+                    self._json(500, {"error": str(e)})
+                return
+
+            if path == "/api/tour":
+                if not has_store:
+                    self._json(503, {"error": "index store missing; run init"})
+                    return
+                try:
+                    data = query_tour(repo_path)
+                    self._json(200, {"ok": True, **data})
+                except Exception as e:  # noqa: BLE001
+                    self._json(500, {"error": str(e)})
+                return
+
+            if path == "/api/cochange":
+                if not has_store:
+                    self._json(503, {"error": "index store missing; run init"})
+                    return
+                try:
+                    data = query_cochange(repo_path)
+                    self._json(200, {"ok": True, **data})
+                except Exception as e:  # noqa: BLE001
+                    self._json(500, {"error": str(e)})
+                return
+
             # static
             rel = path.lstrip("/") or "index.html"
             target = (data_dir / rel).resolve()
@@ -353,7 +392,11 @@ def serve_report(
     print(f"Serving chronicle report at {url}", flush=True)
     print(f"Repo: {repo_path}", flush=True)
     print(f"Data: {data_dir}", flush=True)
-    print("APIs: /api/ask  /api/event/<id>/explore  /api/decision/<id>/explore  /api/diff", flush=True)
+    print(
+        "APIs: /api/ask  /api/event/<id>/explore  /api/decision/<id>/explore  "
+        "/api/diff  /api/impact  /api/tour  /api/cochange",
+        flush=True,
+    )
     if open_browser:
         webbrowser.open(url)
     try:

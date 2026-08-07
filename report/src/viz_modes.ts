@@ -1,53 +1,67 @@
 /**
  * Multiple hierarchy-aware visualization modes for module evolution.
- * Modes are switchable; user picks preferred UX.
+ * Primary: co-change force graph + temporal heatmap (+ dual).
  */
 
-import { squarify, type TreemapItem, type TreemapRect } from "./treemap";
+import { mountGraphCanvas } from "./graph_canvas";
+import { squarify, type TreemapItem } from "./treemap";
 import type { EvoFrame, EvoManifest } from "./evolution";
 
 export type VizModeId =
+  | "force_modules"
+  | "heatmap"
+  | "dual"
   | "hierarchy_treemap"
   | "sunburst"
-  | "icicle"
-  | "force_modules"
-  | "heatmap";
+  | "icicle";
+
+export const VIZ_PRIMARY: VizModeId[] = ["force_modules", "heatmap", "dual"];
 
 export const VIZ_CATALOG: Array<{
   id: VizModeId;
   title: string;
   blurb: string;
   pros: string;
+  primary?: boolean;
 }> = [
+  {
+    id: "force_modules",
+    title: "共变关系图",
+    blurb: "模块力导向图；边=同帧共变。支持缩放、平移、邻域聚焦。",
+    pros: "看耦合 · 交互探索",
+    primary: true,
+  },
+  {
+    id: "heatmap",
+    title: "时间 × 模块热力",
+    blurb: "横轴时间帧，纵轴模块，颜色=churn。点击定位时刻。",
+    pros: "看演化节奏 · 无需播放",
+    primary: true,
+  },
+  {
+    id: "dual",
+    title: "双栏联动",
+    blurb: "左共变图 + 右热力图，选择双向同步。",
+    pros: "结构 + 时间同时看",
+    primary: true,
+  },
   {
     id: "hierarchy_treemap",
     title: "层级 Treemap",
     blurb: "目录嵌套矩形，父模块包住子模块，面积=累计变更。",
-    pros: "层级清晰 · 适合看目录结构热度",
+    pros: "层级清晰 · 目录热度",
   },
   {
     id: "sunburst",
     title: "旭日图 Sunburst",
     blurb: "同心圆环表示目录深度，外圈是更深路径。",
-    pros: "径向层级 · 一眼看出深度分布",
+    pros: "径向层级",
   },
   {
     id: "icicle",
     title: "冰柱图 Icicle",
     blurb: "横向层级条：左根右叶，宽度=变更量。",
-    pros: "阅读顺序自然 · 易对齐路径",
-  },
-  {
-    id: "force_modules",
-    title: "共变关系图",
-    blurb: "模块节点力导向；边表示同帧共变强度。",
-    pros: "看耦合 · 点击节点联动",
-  },
-  {
-    id: "heatmap",
-    title: "时间 × 模块热力",
-    blurb: "横轴时间帧，纵轴模块，颜色=本帧 churn。",
-    pros: "看演化节奏 · 无需播放",
+    pros: "路径对齐",
   },
 ];
 
@@ -124,6 +138,19 @@ function color(id: string): string {
 
 export type VizHandlers = {
   onSelectPath?: (path: string) => void;
+  onSeekFrame?: (frameIndex: number) => void;
+  selectedPath?: string | null;
+  globalCochange?: {
+    nodes: Array<{
+      id: string;
+      label?: string;
+      path?: string;
+      degree?: number;
+      color?: string;
+      layer?: string;
+    }>;
+    edges: Array<{ source: string; target: string; weight?: number }>;
+  } | null;
 };
 
 export function renderVizMode(
@@ -135,7 +162,7 @@ export function renderVizMode(
   handlers: VizHandlers = {}
 ): void {
   container.innerHTML = "";
-  if (!frame && mode !== "heatmap") {
+  if (!frame && mode !== "heatmap" && mode !== "dual" && mode !== "force_modules") {
     container.innerHTML = `<div class="viz-empty">暂无帧数据</div>`;
     return;
   }
@@ -144,19 +171,37 @@ export function renderVizMode(
     renderHeatmap(container, frames, handlers);
     return;
   }
+  if (mode === "dual") {
+    const split = document.createElement("div");
+    split.className = "viz-dual";
+    const left = document.createElement("div");
+    left.className = "viz-dual-pane";
+    const right = document.createElement("div");
+    right.className = "viz-dual-pane";
+    split.appendChild(left);
+    split.appendChild(right);
+    container.appendChild(split);
+    renderForce(left, frame, handlers);
+    renderHeatmap(right, frames, handlers);
+    return;
+  }
   if (mode === "force_modules") {
-    renderForce(container, frame!, handlers);
+    renderForce(container, frame, handlers);
+    return;
+  }
+  if (!frame) {
+    container.innerHTML = `<div class="viz-empty">暂无帧数据</div>`;
     return;
   }
   if (mode === "sunburst") {
-    renderSunburst(container, frame!, handlers);
+    renderSunburst(container, frame, handlers);
     return;
   }
   if (mode === "icicle") {
-    renderIcicle(container, frame!, handlers);
+    renderIcicle(container, frame, handlers);
     return;
   }
-  renderHierarchyTreemap(container, frame!, handlers);
+  renderHierarchyTreemap(container, frame, handlers);
 }
 
 function renderHierarchyTreemap(
@@ -377,109 +422,66 @@ function renderIcicle(el: HTMLElement, frame: EvoFrame, handlers: VizHandlers) {
   el.appendChild(wrap);
 }
 
-function renderForce(el: HTMLElement, frame: EvoFrame, handlers: VizHandlers) {
-  const mods = (frame.modules || []).slice(0, 20);
-  const wrap = document.createElement("div");
-  wrap.className = "viz-canvas-wrap";
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 1000 520");
-  type N = { id: string; x: number; y: number; vx: number; vy: number; w: number };
-  const nodes: N[] = mods.map((m, i) => {
-    const ang = (i / Math.max(mods.length, 1)) * Math.PI * 2;
-    return {
-      id: m.id,
-      x: 500 + Math.cos(ang) * 160,
-      y: 260 + Math.sin(ang) * 140,
-      vx: 0,
-      vy: 0,
-      w: m.weight,
-    };
-  });
-  // edges by co-delta heuristic: connect modules with delta>0 to neighbors in list
-  const edges: Array<[number, number, number]> = [];
+function frameToGraph(frame: EvoFrame | null) {
+  const mods = (frame?.modules || []).slice(0, 24);
+  const nodes = mods.map((m) => ({
+    id: m.id,
+    label: m.id.split("/").slice(-2).join("/"),
+    path: m.id,
+    degree: Math.max(1, Math.round((m.delta || 0) / 5) + 1),
+    weight: m.weight,
+    color: color(m.id),
+  }));
+  const edges: Array<{ source: string; target: string; weight: number }> = [];
   for (let i = 0; i < mods.length; i++) {
     for (let j = i + 1; j < mods.length; j++) {
       const a = mods[i];
       const b = mods[j];
       const w = Math.min(a.delta || 0, b.delta || 0);
       if (w > 0 || a.id.split("/")[0] === b.id.split("/")[0]) {
-        edges.push([i, j, w || 0.5]);
+        edges.push({ source: a.id, target: b.id, weight: w || 0.5 });
       }
     }
   }
-  // simple force iterations
-  for (let iter = 0; iter < 80; iter++) {
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        let dx = nodes[j].x - nodes[i].x;
-        let dy = nodes[j].y - nodes[i].y;
-        let dist = Math.hypot(dx, dy) || 0.01;
-        const rep = 8000 / (dist * dist);
-        dx /= dist;
-        dy /= dist;
-        nodes[i].vx -= dx * rep;
-        nodes[i].vy -= dy * rep;
-        nodes[j].vx += dx * rep;
-        nodes[j].vy += dy * rep;
-      }
-    }
-    for (const [i, j, w] of edges) {
-      let dx = nodes[j].x - nodes[i].x;
-      let dy = nodes[j].y - nodes[i].y;
-      const dist = Math.hypot(dx, dy) || 0.01;
-      const force = (dist - 120) * 0.01 * Math.min(w, 5);
-      dx /= dist;
-      dy /= dist;
-      nodes[i].vx += dx * force;
-      nodes[i].vy += dy * force;
-      nodes[j].vx -= dx * force;
-      nodes[j].vy -= dy * force;
-    }
-    for (const n of nodes) {
-      n.vx += (500 - n.x) * 0.005;
-      n.vy += (260 - n.y) * 0.005;
-      n.x += n.vx * 0.6;
-      n.y += n.vy * 0.6;
-      n.vx *= 0.6;
-      n.vy *= 0.6;
-      n.x = Math.max(40, Math.min(960, n.x));
-      n.y = Math.max(40, Math.min(480, n.y));
-    }
-  }
-  for (const [i, j, w] of edges.slice(0, 80)) {
-    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-    line.setAttribute("x1", String(nodes[i].x));
-    line.setAttribute("y1", String(nodes[i].y));
-    line.setAttribute("x2", String(nodes[j].x));
-    line.setAttribute("y2", String(nodes[j].y));
-    line.setAttribute("stroke", "rgba(108,182,255,0.25)");
-    line.setAttribute("stroke-width", String(Math.min(1 + w * 0.3, 4)));
-    svg.appendChild(line);
-  }
-  nodes.forEach((n) => {
-    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    g.style.cursor = "pointer";
-    g.addEventListener("click", () => handlers.onSelectPath?.(n.id));
-    const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    c.setAttribute("cx", String(n.x));
-    c.setAttribute("cy", String(n.y));
-    c.setAttribute("r", String(10 + Math.sqrt(n.w) * 0.4));
-    c.setAttribute("fill", color(n.id));
-    c.setAttribute("stroke", "#eef2f7");
-    c.setAttribute("stroke-width", "1");
-    const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
-    t.setAttribute("x", String(n.x));
-    t.setAttribute("y", String(n.y + 22));
-    t.setAttribute("text-anchor", "middle");
-    t.setAttribute("fill", "#a8b3c4");
-    t.setAttribute("font-size", "10");
-    t.textContent = n.id.split("/").slice(-2).join("/");
-    g.appendChild(c);
-    g.appendChild(t);
-    svg.appendChild(g);
-  });
-  wrap.appendChild(svg);
+  return { nodes, edges };
+}
+
+function renderForce(
+  el: HTMLElement,
+  frame: EvoFrame | null,
+  handlers: VizHandlers
+) {
+  const wrap = document.createElement("div");
+  wrap.className = "viz-canvas-wrap gcanvas-host";
   el.appendChild(wrap);
+  const data =
+    handlers.globalCochange && handlers.globalCochange.nodes.length
+      ? {
+          nodes: handlers.globalCochange.nodes.map((n) => ({
+            id: n.id,
+            label: n.label || n.id.split("/").slice(-2).join("/"),
+            path: n.path || n.id,
+            degree: n.degree,
+            color: n.color || color(n.id),
+            layer: n.layer,
+          })),
+          edges: handlers.globalCochange.edges,
+        }
+      : frameToGraph(frame);
+  if (!data.nodes.length) {
+    wrap.innerHTML = `<div class="viz-empty">暂无共变节点（可播放到有变更的帧，或等待全局图加载）</div>`;
+    return;
+  }
+  mountGraphCanvas(
+    wrap,
+    data,
+    {
+      onSelect: (path) => {
+        if (path) handlers.onSelectPath?.(path);
+      },
+    },
+    { selectedId: handlers.selectedPath || null, focusMode: true }
+  );
 }
 
 function renderHeatmap(
@@ -487,9 +489,13 @@ function renderHeatmap(
   frames: EvoFrame[],
   handlers: VizHandlers
 ) {
-  const sample = frames.filter((_, i) => i % Math.max(1, Math.floor(frames.length / 40)) === 0).slice(0, 40);
+  const step = Math.max(1, Math.floor(frames.length / 40));
+  const sampleIdx: number[] = [];
+  for (let i = 0; i < frames.length; i += step) sampleIdx.push(i);
+  const sample = sampleIdx.map((i) => ({ i, fr: frames[i] })).slice(0, 40);
+
   const modSet = new Map<string, number>();
-  for (const fr of sample) {
+  for (const { fr } of sample) {
     for (const m of fr.modules || []) {
       modSet.set(m.id, (modSet.get(m.id) || 0) + (m.delta || 0));
     }
@@ -503,18 +509,21 @@ function renderHeatmap(
   table.className = "heatmap";
   const head = document.createElement("div");
   head.className = "heatmap-row head";
-  head.innerHTML = `<div class="hm-label">模块 \\ 时间</div>` +
+  head.innerHTML =
+    `<div class="hm-label">模块 \\ 时间</div>` +
     sample
       .map(
-        (fr, i) =>
-          `<div class="hm-cell head" title="${fr.sha.slice(0, 8)}">${i}</div>`
+        ({ fr, i }, col) =>
+          `<div class="hm-cell head" title="${fr.sha.slice(0, 8)} · ${fr.summary || ""}" data-fi="${i}">${col}</div>`
       )
       .join("");
   table.appendChild(head);
 
+  const sel = handlers.selectedPath || "";
+
   for (const mod of mods) {
     const row = document.createElement("div");
-    row.className = "heatmap-row";
+    row.className = "heatmap-row" + (mod === sel ? " selected-row" : "");
     const lab = document.createElement("button");
     lab.className = "hm-label";
     lab.type = "button";
@@ -522,15 +531,19 @@ function renderHeatmap(
     lab.title = mod;
     lab.addEventListener("click", () => handlers.onSelectPath?.(mod));
     row.appendChild(lab);
-    for (const fr of sample) {
+    for (const { fr, i } of sample) {
       const m = (fr.modules || []).find((x) => x.id === mod);
       const d = m?.delta || 0;
       const cell = document.createElement("div");
       cell.className = "hm-cell";
+      if (mod === sel) cell.classList.add("hl-row");
       const intensity = Math.min(1, d / 80);
       cell.style.background = `rgba(61, 214, 140, ${0.08 + intensity * 0.85})`;
-      cell.title = `${mod}\n${fr.summary || fr.sha}\nchurn=${d}`;
-      cell.addEventListener("click", () => handlers.onSelectPath?.(mod));
+      cell.title = `${mod}\n${fr.summary || fr.sha}\nchurn=${d}\n点击定位帧`;
+      cell.addEventListener("click", () => {
+        handlers.onSeekFrame?.(i);
+        handlers.onSelectPath?.(mod);
+      });
       row.appendChild(cell);
     }
     table.appendChild(row);

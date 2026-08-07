@@ -2,6 +2,8 @@
  * Event/decision explore UI: changed files, co-change graph, unified diffs.
  */
 
+import { mountGraphCanvas } from "./graph_canvas";
+
 function esc(s: string): string {
   return s
     .replace(/&/g, "&amp;")
@@ -29,6 +31,11 @@ export type ExplorePayload = {
   files?: ExploreFile[];
   cochange?: CochangeGraph;
   hierarchy?: unknown;
+  impact?: {
+    matched?: string | null;
+    blast_radius?: number;
+    nodes?: Array<{ id: string; path?: string; hop?: number; impact_score?: number }>;
+  };
   event?: { primary_sha?: string; shas?: string[] };
   decision?: { created_at_commit?: string | null };
   shas?: string[];
@@ -116,110 +123,7 @@ export function formatDiffHtml(diff: string): string {
     .join("");
 }
 
-/** Simple SVG force layout for co-change graph. */
-export function renderCochangeSvg(
-  graph: CochangeGraph,
-  onSelect: (path: string) => void
-): SVGSVGElement {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 640 320");
-  svg.classList.add("cochange-svg");
-  const nodes = (graph.nodes || []).slice(0, 28).map((n, i) => {
-    const ang = (i / Math.max(graph.nodes.length, 1)) * Math.PI * 2;
-    return {
-      ...n,
-      x: 320 + Math.cos(ang) * 110,
-      y: 160 + Math.sin(ang) * 100,
-      vx: 0,
-      vy: 0,
-    };
-  });
-  const idIdx = new Map(nodes.map((n, i) => [n.id, i]));
-  const edges = (graph.edges || [])
-    .map((e) => {
-      const si = idIdx.get(e.source);
-      const ti = idIdx.get(e.target);
-      if (si === undefined || ti === undefined) return null;
-      return { si, ti, w: e.weight };
-    })
-    .filter(Boolean) as Array<{ si: number; ti: number; w: number }>;
 
-  for (let iter = 0; iter < 60; iter++) {
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        let dx = nodes[j].x - nodes[i].x;
-        let dy = nodes[j].y - nodes[i].y;
-        const dist = Math.hypot(dx, dy) || 0.01;
-        const rep = 4000 / (dist * dist);
-        dx /= dist;
-        dy /= dist;
-        nodes[i].vx -= dx * rep;
-        nodes[i].vy -= dy * rep;
-        nodes[j].vx += dx * rep;
-        nodes[j].vy += dy * rep;
-      }
-    }
-    for (const e of edges) {
-      let dx = nodes[e.ti].x - nodes[e.si].x;
-      let dy = nodes[e.ti].y - nodes[e.si].y;
-      const dist = Math.hypot(dx, dy) || 0.01;
-      const force = (dist - 90) * 0.012 * Math.min(e.w, 6);
-      dx /= dist;
-      dy /= dist;
-      nodes[e.si].vx += dx * force;
-      nodes[e.si].vy += dy * force;
-      nodes[e.ti].vx -= dx * force;
-      nodes[e.ti].vy -= dy * force;
-    }
-    for (const n of nodes) {
-      n.vx += (320 - n.x) * 0.008;
-      n.vy += (160 - n.y) * 0.008;
-      n.x += n.vx * 0.55;
-      n.y += n.vy * 0.55;
-      n.vx *= 0.55;
-      n.vy *= 0.55;
-      n.x = Math.max(28, Math.min(612, n.x));
-      n.y = Math.max(24, Math.min(296, n.y));
-    }
-  }
-
-  for (const e of edges.slice(0, 80)) {
-    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-    line.setAttribute("x1", String(nodes[e.si].x));
-    line.setAttribute("y1", String(nodes[e.si].y));
-    line.setAttribute("x2", String(nodes[e.ti].x));
-    line.setAttribute("y2", String(nodes[e.ti].y));
-    line.setAttribute("stroke", "rgba(201,166,255,0.35)");
-    line.setAttribute("stroke-width", String(Math.min(1 + e.w * 0.4, 5)));
-    svg.appendChild(line);
-  }
-  for (const n of nodes) {
-    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    g.style.cursor = "pointer";
-    g.addEventListener("click", () => onSelect(n.path || n.id));
-    const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    c.setAttribute("cx", String(n.x));
-    c.setAttribute("cy", String(n.y));
-    c.setAttribute("r", String(7 + Math.min(n.degree, 8)));
-    c.setAttribute("fill", "#5c7cfa");
-    c.setAttribute("stroke", "#eef2f7");
-    c.setAttribute("stroke-width", "1");
-    const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
-    title.textContent = `${n.path} (共现 ${n.degree})`;
-    c.appendChild(title);
-    const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
-    t.setAttribute("x", String(n.x));
-    t.setAttribute("y", String(n.y + 18));
-    t.setAttribute("text-anchor", "middle");
-    t.setAttribute("fill", "#a8b3c4");
-    t.setAttribute("font-size", "9");
-    t.textContent = n.label.length > 16 ? n.label.slice(0, 14) + "…" : n.label;
-    g.appendChild(c);
-    g.appendChild(t);
-    svg.appendChild(g);
-  }
-  return svg;
-}
 
 export type ExploreMountOpts = {
   data: ExplorePayload;
@@ -242,22 +146,24 @@ export function mountExplorePanel(
   let loadingDiff = false;
 
   function paint() {
+    const blast = data.impact?.blast_radius;
     host.innerHTML = `
       <div class="explore">
         <div class="explore-cols">
           <div class="explore-files">
-            <div class="lbl">变更文件 <span class="muted">(${files.length})</span></div>
+            <div class="lbl">变更文件 <span class="muted">(${files.length})</span>
+              ${blast != null ? `<span class="badge type">影响半径 ${blast}</span>` : ""}
+            </div>
             <div class="file-list" id="ex-files">
               ${
                 files.length
                   ? files
                       .map((f) => {
-                        const churn = f.additions + f.deletions;
                         const active = f.path === selectedPath ? " active" : "";
                         return `<button type="button" class="file-row${active}" data-path="${esc(f.path)}">
                           <span class="ct ct-${esc(f.change_type)}">${esc(TYPE_LABEL[f.change_type] || f.change_type)}</span>
                           <span class="fp" title="${esc(f.path)}">${esc(f.path)}</span>
-                          <span class="ch"><span class="add">+${f.additions}</span> <span class="del">−${f.deletions}</span>${churn ? "" : ""}</span>
+                          <span class="ch"><span class="add">+${f.additions}</span> <span class="del">−${f.deletions}</span></span>
                         </button>`;
                       })
                       .join("")
@@ -266,7 +172,7 @@ export function mountExplorePanel(
             </div>
           </div>
           <div class="explore-graph">
-            <div class="lbl">文件共变关系 <span class="muted">同 commit 共同修改</span></div>
+            <div class="lbl">文件共变 · 邻域聚焦 <span class="muted">滚轮缩放 · 拖拽平移</span></div>
             <div class="cochange-host" id="ex-cochange"></div>
           </div>
         </div>
@@ -278,7 +184,7 @@ export function mountExplorePanel(
                 ? loadingDiff
                   ? `<div class="muted">加载 diff…</div>`
                   : ""
-                : `<div class="muted small">点击左侧文件查看 unified diff；也可从共变图节点进入。</div>`
+                : `<div class="muted small">点击文件或图节点查看 unified diff；共变图支持聚焦邻域。</div>`
             }
           </div>
           <div class="diff-actions" id="ex-diff-actions"></div>
@@ -288,10 +194,28 @@ export function mountExplorePanel(
 
     const gHost = host.querySelector("#ex-cochange") as HTMLElement | null;
     if (gHost && data.cochange?.nodes?.length) {
-      gHost.appendChild(
-        renderCochangeSvg(data.cochange, (path) => {
-          void selectFile(path);
-        })
+      mountGraphCanvas(
+        gHost,
+        {
+          nodes: data.cochange.nodes.map((n) => ({
+            id: n.id,
+            label: n.label,
+            path: n.path || n.id,
+            degree: n.degree,
+          })),
+          edges: data.cochange.edges,
+        },
+        {
+          onSelect: (path) => {
+            if (path) void selectFile(path);
+          },
+        },
+        {
+          selectedId: selectedPath,
+          focusMode: true,
+          height: 280,
+          width: 640,
+        }
       );
     } else if (gHost) {
       gHost.innerHTML = `<div class="muted small">无共变边（单文件提交或数据不足）</div>`;

@@ -53,3 +53,40 @@ def query_search(
 ) -> dict[str, Any]:
     with _store(repo_path) as store:
         return store.query_search(text, limit=limit)
+
+
+def query_impact(
+    repo_path: Path,
+    path: str,
+    *,
+    depth: int = 2,
+) -> dict[str, Any]:
+    from repo_chronicle.analyze.impact import query_impact as _impact
+
+    with _store(repo_path) as store:
+        return _impact(store, path, depth=depth)
+
+
+def query_tour(repo_path: Path, *, max_steps: int = 12) -> dict[str, Any]:
+    from repo_chronicle.analyze.tour import build_evolution_tour
+
+    with _store(repo_path) as store:
+        return build_evolution_tour(store, max_steps=max_steps)
+
+
+def query_cochange(
+    repo_path: Path, *, max_nodes: int = 60
+) -> dict[str, Any]:
+    from repo_chronicle.analyze.impact import (
+        build_cochange_from_store,
+        label_communities,
+    )
+    from repo_chronicle.analyze.layers import layer_legend
+
+    with _store(repo_path) as store:
+        graph = build_cochange_from_store(store, max_nodes=max_nodes)
+        return {
+            **graph,
+            "communities": label_communities(graph)[:16],
+            "layers": layer_legend(),
+        }

@@ -9,10 +9,34 @@ import {
 } from "./explore";
 import {
   VIZ_CATALOG,
+  VIZ_PRIMARY,
   renderVizMode,
   type VizModeId,
 } from "./viz_modes";
 import type { AnimFrame, Bundle } from "./types";
+
+type TourStep = {
+  order: number;
+  kind: string;
+  title: string;
+  description: string;
+  event_ids?: string[];
+  path_hints?: string[];
+};
+
+type CochangePayload = {
+  nodes: Array<{
+    id: string;
+    label?: string;
+    path?: string;
+    degree?: number;
+    color?: string;
+    layer?: string;
+  }>;
+  edges: Array<{ source: string; target: string; weight?: number }>;
+  communities?: Array<{ id: string; label: string; size: number; members: string[] }>;
+  layers?: Array<{ id: string; name: string; color: string }>;
+};
 
 async function loadJSON<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -162,13 +186,49 @@ async function main() {
   let exploreLoading = false;
   let exploreError: string | null = null;
 
-  let vizMode: VizModeId = "hierarchy_treemap";
+  let vizMode: VizModeId = "dual";
   let frameIndex = Math.max(0, modFrames.length - 1);
   let playing = false;
   let playTimer: number | null = null;
   let speed = 1;
   let liveFrame: EvoFrame | null = modFrames[frameIndex] || null;
   let showCatalog = true;
+  let showMoreViz = false;
+  let selectedPath: string | null = null;
+  let pathHistory: string[] = [];
+  let globalCochange: CochangePayload | null = null;
+  let tour: TourStep[] = [];
+  let tourStep = 0;
+  let tourActive = false;
+  let searchQ = "";
+  let searchHits: Array<{ kind: string; id: string; title: string }> = [];
+  let impactInfo: {
+    path: string;
+    blast: number;
+    neighbors: Array<{ path: string; hop: number; score: number; layer?: string }>;
+  } | null = null;
+
+  // preload global cochange + tour
+  void fetch("/api/cochange")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      if (d?.ok || d?.nodes) {
+        globalCochange = {
+          nodes: d.nodes || [],
+          edges: d.edges || [],
+          communities: d.communities,
+          layers: d.layers,
+        };
+        paintViz();
+      }
+    })
+    .catch(() => {});
+  void fetch("/api/tour")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      if (d?.steps) tour = d.steps as TourStep[];
+    })
+    .catch(() => {});
 
   function eventSummary(ev: Bundle["facts"]["events"][0]): string {
     const narr = narrativeFor(bundle!, "event_story", ev.id);
@@ -635,47 +695,228 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
     paintViz();
   }
 
+  function pushPath(path: string) {
+    selectedPath = path;
+    if (pathHistory[pathHistory.length - 1] !== path) {
+      pathHistory = [...pathHistory.slice(-19), path];
+    }
+  }
+
+  async function loadImpact(path: string) {
+    try {
+      const res = await fetch(
+        `/api/impact?path=${encodeURIComponent(path)}&depth=2`
+      );
+      if (!res.ok) return;
+      const d = await res.json();
+      impactInfo = {
+        path: d.matched || path,
+        blast: d.blast_radius ?? 0,
+        neighbors: (d.nodes || [])
+          .filter((n: { hop?: number }) => (n.hop ?? 0) > 0)
+          .slice(0, 12)
+          .map(
+            (n: {
+              path?: string;
+              id: string;
+              hop?: number;
+              impact_score?: number;
+              layer?: string;
+            }) => ({
+              path: n.path || n.id,
+              hop: n.hop ?? 0,
+              score: n.impact_score ?? 0,
+              layer: n.layer,
+            })
+          ),
+      };
+      paintInspector();
+    } catch {
+      /* offline */
+    }
+  }
+
+  function paintInspector() {
+    const el = document.getElementById("inspector-body");
+    if (!el) return;
+    if (!selectedPath) {
+      el.innerHTML = `<div class="muted small">在共变图 / 热力图中选择模块，查看层级、影响半径与相关事件。</div>`;
+      return;
+    }
+    const related = allEvents
+      .filter((e) =>
+        (e.paths || []).some(
+          (p) =>
+            p === selectedPath ||
+            p.startsWith((selectedPath || "") + "/") ||
+            (selectedPath || "").startsWith(p + "/")
+        )
+      )
+      .slice(0, 5);
+    el.innerHTML = `
+      <div class="insp-path"><code>${esc(selectedPath)}</code></div>
+      ${
+        repoPath
+          ? `<a class="insp-link" href="${esc(localFileUrl(repoPath, selectedPath))}">在编辑器打开</a>`
+          : ""
+      }
+      <div class="lbl" style="margin-top:10px">影响半径 (共变 BFS)</div>
+      <div class="md small">${
+        impactInfo && impactInfo.path
+          ? `匹配 <code>${esc(impactInfo.path)}</code> · blast <strong>${impactInfo.blast}</strong>`
+          : "加载中…"
+      }</div>
+      <ul class="insp-list">
+        ${(impactInfo?.neighbors || [])
+          .map(
+            (n) =>
+              `<li><button type="button" data-insp-path="${esc(n.path)}">h${n.hop} · ${esc(n.path)}</button>
+              <span class="muted">${n.layer || ""} · ${n.score.toFixed(2)}</span></li>`
+          )
+          .join("")}
+      </ul>
+      ${
+        related.length
+          ? `<div class="lbl">相关事件</div><ul class="insp-list">${related
+              .map(
+                (e) =>
+                  `<li><button type="button" data-insp-event="${esc(e.id)}">${esc(e.title)}</button></li>`
+              )
+              .join("")}</ul>`
+          : ""
+      }
+      ${
+        pathHistory.length > 1
+          ? `<button type="button" class="suggest" id="insp-back">← 返回上一路径</button>`
+          : ""
+      }
+    `;
+    el.querySelectorAll("[data-insp-path]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const p = (b as HTMLElement).dataset.inspPath!;
+        pushPath(p);
+        void loadImpact(p);
+        paintViz();
+        paintInspector();
+      });
+    });
+    el.querySelectorAll("[data-insp-event]").forEach((b) => {
+      b.addEventListener("click", () =>
+        openItem("event", (b as HTMLElement).dataset.inspEvent!)
+      );
+    });
+    document.getElementById("insp-back")?.addEventListener("click", () => {
+      pathHistory.pop();
+      const prev = pathHistory[pathHistory.length - 1] || null;
+      selectedPath = prev;
+      if (prev) void loadImpact(prev);
+      paintViz();
+      paintInspector();
+    });
+  }
+
   function paintViz() {
     const host = document.getElementById("viz-host");
     const meta = document.getElementById("evo-meta");
-    const scrub = document.getElementById("evo-scrub") as HTMLInputElement | null;
+    const scrub = document.getElementById(
+      "evo-scrub"
+    ) as HTMLInputElement | null;
     const fr = modFrames[frameIndex] || null;
     liveFrame = fr;
     if (scrub) scrub.value = String(frameIndex);
     if (meta && fr) {
-      meta.innerHTML = `<strong>${esc(fr.sha.slice(0, 10))}</strong> · ${esc(shortDate(fr.authored_at))} · ${esc(fr.summary || "")}`;
+      meta.innerHTML = `<strong>${esc(fr.sha.slice(0, 10))}</strong> · ${esc(shortDate(fr.authored_at))} · ${esc(fr.summary || "")}${selectedPath ? ` · <span class="sel">${esc(selectedPath)}</span>` : ""}`;
     } else if (meta && !fr) {
       meta.textContent = "无模块帧数据";
     }
     if (!host) return;
     renderVizMode(host, vizMode, fr, modFrames, manifest, {
-      onSelectPath: (path) => openItem("module", path),
+      selectedPath,
+      globalCochange,
+      onSelectPath: (path) => {
+        pushPath(path);
+        void loadImpact(path);
+        paintInspector();
+        paintViz();
+      },
+      onSeekFrame: (i) => {
+        stopPlay();
+        frameIndex = Math.max(0, Math.min(modFrames.length - 1, i));
+        paintViz();
+      },
     });
+    paintInspector();
+  }
+
+  function applyTourStep() {
+    const step = tour[tourStep];
+    if (!step) return;
+    tourActive = true;
+    if (step.path_hints?.[0]) {
+      pushPath(step.path_hints[0]);
+      void loadImpact(step.path_hints[0]);
+    }
+    if (step.event_ids?.[0]) {
+      seekEvent(step.event_ids[0]);
+    }
+    paintViz();
+    const box = document.getElementById("tour-body");
+    if (box) {
+      box.innerHTML = `<div class="tour-step"><span class="badge type">${step.order}/${tour.length}</span>
+        <strong>${esc(step.title)}</strong>
+        <p>${esc(step.description)}</p>
+        ${
+          step.event_ids?.[0]
+            ? `<button type="button" class="details-toggle" data-tour-ev="${esc(step.event_ids[0])}">打开事件</button>`
+            : ""
+        }
+      </div>`;
+      box.querySelector("[data-tour-ev]")?.addEventListener("click", () => {
+        openItem("event", (box.querySelector("[data-tour-ev]") as HTMLElement).dataset.tourEv!);
+      });
+    }
   }
 
   function catalogHtml(): string {
+    const primary = VIZ_CATALOG.filter((c) => VIZ_PRIMARY.includes(c.id));
+    const more = VIZ_CATALOG.filter((c) => !VIZ_PRIMARY.includes(c.id));
     return `<div class="viz-catalog ${showCatalog ? "open" : ""}" id="viz-catalog">
       <div class="viz-catalog-head">
-        <strong>可视化方案（请选择偏好）</strong>
-        <button type="button" class="details-toggle" id="toggle-catalog">${showCatalog ? "收起说明" : "展开说明"}</button>
+        <strong>探索视图（共变 · 热力 · 双栏）</strong>
+        <button type="button" class="details-toggle" id="toggle-catalog">${showCatalog ? "收起" : "说明"}</button>
       </div>
       ${
         showCatalog
-          ? `<div class="viz-cards">${VIZ_CATALOG.map(
-              (c) => `<button type="button" class="viz-card${c.id === vizMode ? " active" : ""}" data-viz="${c.id}">
+          ? `<div class="viz-cards">${primary
+              .map(
+                (c) => `<button type="button" class="viz-card${c.id === vizMode ? " active" : ""}" data-viz="${c.id}">
                 <div class="viz-card-title">${esc(c.title)}</div>
                 <div class="viz-card-blurb">${esc(c.blurb)}</div>
                 <div class="viz-card-pros">${esc(c.pros)}</div>
               </button>`
-            ).join("")}</div>`
+              )
+              .join("")}</div>`
           : ""
       }
       <div class="viz-tabs">
-        ${VIZ_CATALOG.map(
-          (c) =>
-            `<button type="button" class="viz-tab${c.id === vizMode ? " active" : ""}" data-viz="${c.id}">${esc(c.title)}</button>`
-        ).join("")}
+        ${primary
+          .map(
+            (c) =>
+              `<button type="button" class="viz-tab${c.id === vizMode ? " active" : ""}" data-viz="${c.id}">${esc(c.title)}</button>`
+          )
+          .join("")}
+        <button type="button" class="viz-tab" id="more-viz">${showMoreViz ? "收起更多" : "更多视图"}</button>
       </div>
+      ${
+        showMoreViz
+          ? `<div class="viz-tabs" style="margin-top:6px">${more
+              .map(
+                (c) =>
+                  `<button type="button" class="viz-tab${c.id === vizMode ? " active" : ""}" data-viz="${c.id}">${esc(c.title)}</button>`
+              )
+              .join("")}</div>`
+          : ""
+      }
     </div>`;
   }
 
@@ -712,14 +953,56 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
         }
 
         <div class="section-head" id="evo-section">
-          <h2>模块结构 · 多视图</h2>
-          <span class="hint">${esc(modeInfo?.pros || "")} · 点击模块联动本地路径</span>
+          <h2>结构探索 · 共变 / 热力</h2>
+          <span class="hint">${esc(modeInfo?.pros || "")} · 邻域聚焦 · 影响半径</span>
         </div>
-        <section class="evo-panel">
+        <div class="workspace-tools">
+          <div class="search-bar">
+            <input id="ws-search" type="search" placeholder="搜索事件 / 决策 / 关键词…" value="${esc(searchQ)}" />
+            <button type="button" class="suggest" id="ws-search-btn">搜索</button>
+          </div>
+          <div class="tour-bar">
+            <button type="button" class="btn-send" id="tour-start" style="padding:6px 12px">🧭 演进导览</button>
+            <button type="button" class="suggest" id="tour-prev" ${tour.length ? "" : "disabled"}>上一步</button>
+            <button type="button" class="suggest" id="tour-next" ${tour.length ? "" : "disabled"}>下一步</button>
+          </div>
+        </div>
+        <div id="tour-body" class="tour-body ${tourActive ? "open" : ""}"></div>
+        <div id="search-hits" class="search-hits"></div>
+        <section class="evo-panel workspace">
           ${catalogHtml()}
-          <div class="evo-stage-wrap">
-            <div class="evo-stage" id="viz-host"></div>
-            <div class="evo-float" id="evo-meta">准备就绪</div>
+          <div class="workspace-grid">
+            <div class="evo-stage-wrap">
+              <div class="evo-stage" id="viz-host"></div>
+              <div class="evo-float" id="evo-meta">准备就绪</div>
+            </div>
+            <aside class="inspector">
+              <div class="lbl">检视器 · 影响 / 路径</div>
+              <div id="inspector-body" class="inspector-body"></div>
+              ${
+                globalCochange?.communities?.length
+                  ? `<div class="lbl" style="margin-top:12px">共变社区</div>
+                <ul class="insp-list">${globalCochange.communities
+                  .slice(0, 6)
+                  .map(
+                    (c) =>
+                      `<li><button type="button" data-comm="${esc(c.members[0] || "")}">${esc(c.label)}</button>
+                      <span class="muted">${c.size}</span></li>`
+                  )
+                  .join("")}</ul>`
+                  : ""
+              }
+              ${
+                globalCochange?.layers
+                  ? `<div class="layer-legend">${globalCochange.layers
+                      .map(
+                        (l) =>
+                          `<span class="layer-chip" style="--lc:${esc(l.color)}">${esc(l.name)}</span>`
+                      )
+                      .join("")}</div>`
+                  : ""
+              }
+            </aside>
           </div>
           <div class="evo-controls">
             <button type="button" class="btn-send" id="evo-play" style="padding:8px 12px">${playing ? "⏸ 播放中" : "▶ 播放演进"}</button>
@@ -955,11 +1238,14 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
         showCatalog = !showCatalog;
         render();
       });
+      document.getElementById("more-viz")?.addEventListener("click", () => {
+        showMoreViz = !showMoreViz;
+        render();
+      });
       document.querySelectorAll("[data-viz]").forEach((b) => {
         b.addEventListener("click", () => {
           vizMode = (b as HTMLElement).dataset.viz as VizModeId;
           paintViz();
-          // update active states without full re-render if possible
           document.querySelectorAll("[data-viz]").forEach((el) => {
             el.classList.toggle(
               "active",
@@ -968,7 +1254,104 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
           });
           const hint = document.querySelector("#evo-section .hint");
           const info = VIZ_CATALOG.find((c) => c.id === vizMode);
-          if (hint && info) hint.textContent = `${info.pros} · 点击模块联动本地路径`;
+          if (hint && info) hint.textContent = `${info.pros} · 邻域聚焦 · 影响半径`;
+        });
+      });
+      document.getElementById("tour-start")?.addEventListener("click", () => {
+        if (!tour.length) {
+          void fetch("/api/tour")
+            .then((r) => r.json())
+            .then((d) => {
+              tour = d.steps || [];
+              tourStep = 0;
+              applyTourStep();
+            });
+        } else {
+          tourStep = 0;
+          applyTourStep();
+        }
+      });
+      document.getElementById("tour-prev")?.addEventListener("click", () => {
+        tourStep = Math.max(0, tourStep - 1);
+        applyTourStep();
+      });
+      document.getElementById("tour-next")?.addEventListener("click", () => {
+        tourStep = Math.min(Math.max(tour.length - 1, 0), tourStep + 1);
+        applyTourStep();
+      });
+      const runSearch = () => {
+        const input = document.getElementById(
+          "ws-search"
+        ) as HTMLInputElement | null;
+        const q = (input?.value || "").trim();
+        searchQ = q;
+        const hitsEl = document.getElementById("search-hits");
+        if (!q) {
+          searchHits = [];
+          if (hitsEl) hitsEl.innerHTML = "";
+          return;
+        }
+        const ql = q.toLowerCase();
+        const hits: Array<{ kind: string; id: string; title: string }> = [];
+        for (const e of allEvents) {
+          if (
+            e.title.toLowerCase().includes(ql) ||
+            (e.paths || []).some((p) => p.toLowerCase().includes(ql))
+          ) {
+            hits.push({ kind: "event", id: e.id, title: e.title });
+          }
+          if (hits.length >= 8) break;
+        }
+        for (const d of topDecisions) {
+          if (d.title.toLowerCase().includes(ql) || (d.decision || "").toLowerCase().includes(ql)) {
+            hits.push({ kind: "decision", id: d.id, title: d.title });
+          }
+        }
+        // module paths from frames
+        const mods = new Set<string>();
+        for (const fr of modFrames.slice(-30)) {
+          for (const m of fr.modules || []) {
+            if (m.id.toLowerCase().includes(ql)) mods.add(m.id);
+          }
+        }
+        for (const m of [...mods].slice(0, 6)) {
+          hits.push({ kind: "module", id: m, title: m });
+        }
+        searchHits = hits;
+        if (hitsEl) {
+          hitsEl.innerHTML = hits.length
+            ? hits
+                .map(
+                  (h) =>
+                    `<button type="button" class="search-hit" data-sk="${esc(h.kind)}" data-sid="${esc(h.id)}">${esc(h.kind)} · ${esc(h.title)}</button>`
+                )
+                .join("")
+            : `<span class="muted small">无本地匹配</span>`;
+          hitsEl.querySelectorAll(".search-hit").forEach((b) => {
+            b.addEventListener("click", () => {
+              const kind = (b as HTMLElement).dataset.sk!;
+              const id = (b as HTMLElement).dataset.sid!;
+              if (kind === "module") {
+                pushPath(id);
+                void loadImpact(id);
+                paintViz();
+              } else if (kind === "event") openItem("event", id);
+              else openItem("decision", id);
+            });
+          });
+        }
+      };
+      document.getElementById("ws-search-btn")?.addEventListener("click", runSearch);
+      document.getElementById("ws-search")?.addEventListener("keydown", (e) => {
+        if ((e as KeyboardEvent).key === "Enter") runSearch();
+      });
+      document.querySelectorAll("[data-comm]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const p = (b as HTMLElement).dataset.comm!;
+          if (!p) return;
+          pushPath(p);
+          void loadImpact(p);
+          paintViz();
         });
       });
     });

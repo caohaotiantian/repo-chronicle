@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from repo_chronicle.analyze.impact import impact_walk
+from repo_chronicle.analyze.layers import annotate_paths, match_layer
 from repo_chronicle.git.inspect import (
     GitInspectError,
     cochange_graph,
@@ -14,6 +16,22 @@ from repo_chronicle.git.inspect import (
     hierarchy_from_files,
 )
 from repo_chronicle.store.db import Store
+
+
+def _enrich_cochange(graph: dict[str, Any]) -> dict[str, Any]:
+    nodes = []
+    for n in graph.get("nodes") or []:
+        layer = match_layer(n.get("path") or n.get("id") or "")
+        nodes.append(
+            {
+                **n,
+                "layer": layer["id"],
+                "layer_name": layer["name"],
+                "color": layer["color"],
+            }
+        )
+    graph = {**graph, "nodes": nodes}
+    return graph
 
 
 def event_detail(store: Store, repo: Path, event_id: str) -> dict[str, Any]:
@@ -43,8 +61,17 @@ def event_detail(store: Store, repo: Path, event_id: str) -> dict[str, Any]:
                     "commits": shas[:1],
                 }
             )
-    graph = cochange_graph(repo, shas[:30], max_nodes=36)
+    for f in files:
+        layer = match_layer(f["path"])
+        f["layer"] = layer["id"]
+        f["layer_name"] = layer["name"]
+        f["color"] = layer["color"]
+    graph = _enrich_cochange(cochange_graph(repo, shas[:30], max_nodes=36))
     tree = hierarchy_from_files(files)
+    seed = (files[0]["path"] if files else None) or (
+        (json.loads(row["paths_json"] or "[]") or [None])[0]
+    )
+    impact = impact_walk(graph, seed, depth=2) if seed else None
     return {
         "event": {
             "id": row["id"],
@@ -59,6 +86,8 @@ def event_detail(store: Store, repo: Path, event_id: str) -> dict[str, Any]:
         "files": files[:120],
         "cochange": graph,
         "hierarchy": tree,
+        "impact": impact,
+        "layers": annotate_paths([f["path"] for f in files[:40]]),
     }
 
 
@@ -116,7 +145,15 @@ def decision_detail(store: Store, repo: Path, decision_id: str) -> dict[str, Any
             for e in graph["edges"]
             if e["source"] in ids and e["target"] in ids
         ]
+    graph = _enrich_cochange(graph)
+    for f in files:
+        layer = match_layer(f["path"])
+        f["layer"] = layer["id"]
+        f["layer_name"] = layer["name"]
+        f["color"] = layer["color"]
     tree = hierarchy_from_files(files)
+    seed = (files[0]["path"] if files else None) or (paths[0] if paths else None)
+    impact = impact_walk(graph, seed, depth=2) if seed else None
     return {
         "decision": {
             "id": row["id"],
@@ -133,6 +170,8 @@ def decision_detail(store: Store, repo: Path, decision_id: str) -> dict[str, Any
         "files": files[:120],
         "cochange": graph,
         "hierarchy": tree,
+        "impact": impact,
+        "layers": annotate_paths([f["path"] for f in files[:40]] or paths[:40]),
         "shas": shas,
     }
 

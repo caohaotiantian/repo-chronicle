@@ -162,6 +162,71 @@ P0 最小集：`metrics` + `head` + `indexed_at`；`epochs`/`top_decisions` 在�
 }
 ```
 
+### `query impact --file PATH [--depth N]`
+
+Co-change blast radius (undirected BFS on `commit_files` co-change graph; not AST call graph).
+
+```json
+{
+  "seed": "src/foo",
+  "matched": "src/foo/bar.py",
+  "depth": 2,
+  "direction": "both",
+  "blast_radius": 12,
+  "nodes": [
+    {
+      "id": "…",
+      "path": "…",
+      "hop": 0,
+      "impact_score": 1.0,
+      "degree": 0,
+      "layer": "service",
+      "is_seed": true
+    }
+  ],
+  "edges": [{ "source": "…", "target": "…", "weight": 1 }],
+  "communities": [{ "id": "comm-0", "label": "src/foo", "size": 4, "members": [] }],
+  "related_events": [{ "id": "evt-…", "title": "…", "importance": 0.0 }],
+  "graph_stats": { "nodes": 0, "edges": 0, "commit_sample": 0 }
+}
+```
+
+### `query tour [--max-steps N]`
+
+Rule-based evolution guided tour (epochs + high-importance events).
+
+```json
+{
+  "source": "rule_epochs_events",
+  "step_count": 0,
+  "steps": [
+    {
+      "order": 1,
+      "kind": "overview|epoch|event",
+      "title": "…",
+      "description": "…",
+      "event_ids": [],
+      "path_hints": [],
+      "epoch_id": null
+    }
+  ]
+}
+```
+
+### `query cochange [--max-nodes N]`
+
+Global co-change graph with layer tags and communities.
+
+```json
+{
+  "nodes": [{ "id": "…", "path": "…", "degree": 0, "layer": "api", "color": "#…" }],
+  "edges": [{ "source": "…", "target": "…", "weight": 1 }],
+  "communities": [],
+  "layers": [{ "id": "api", "name": "…", "color": "#…" }],
+  "commit_sample": 0
+}
+```
+
 ### `init` / `update` / `rebuild`
 
 ```json
