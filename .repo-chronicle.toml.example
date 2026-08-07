@@ -1,0 +1,33 @@
+# Copy to .repo-chronicle.toml at repo root (optional; init writes defaults).
+schema_version = 1
+
+[git]
+
+[platforms]
+enabled = true
+
+[platforms.github]
+enabled = true
+token_env = "GITHUB_TOKEN"
+
+[platforms.gitcode]
+enabled = true
+token_env = "GITCODE_TOKEN"
+
+[narrative]
+enabled = true
+locale = "zh-CN"
+provider = "openai_compatible"
+api_key_env = "REPO_CHRONICLE_LLM_API_KEY"
+
+[analysis]
+epoch_gap_days = 45
+min_event_files = 8
+
+[animation]
+max_paths = 2000
+sample_every_n_commits = 1
+max_keyframes = 5000
+
+[report]
+port = 8787
