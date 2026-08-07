@@ -61,6 +61,7 @@ export type AnimManifest = {
   t0: number;
   t1: number;
   duration_ms: number;
+  keyframe_count?: number;
   events: Array<{ id: string; t: number; label: string; path_prefix: string }>;
   authors: Array<{ id: string; name: string; color: string }>;
 };
