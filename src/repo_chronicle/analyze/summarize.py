@@ -79,16 +79,22 @@ def module_themes(paths: list[str], *, top_n: int = 5) -> list[dict[str, Any]]:
         # skip noisy roots
         if parts[0] in (".git", "node_modules", "dist", "build", "__pycache__"):
             continue
-        if parts[0].startswith(".") and parts[0] not in (".github",):
-            # keep .github, skip .doc_project_maintainer noise unless only option
-            if parts[0] not in (".github", ".gitlab"):
-                key = "/".join(parts[:2]) if len(parts) > 1 else parts[0]
-                ctr[key] += 0.15  # down-weight hidden docs
-                continue
-        key = "/".join(parts[:2]) if len(parts) > 1 else parts[0]
-        ctr[key] += 1.0
+        weight = 1.0
+        if parts[0].startswith(".") and parts[0] not in (".github", ".gitlab"):
+            weight = 0.12
+        # tests are evidence of change, not the story's main character
+        if parts[0] in ("tests", "test", "__tests__", "spec") or "unit_test" in parts[0]:
+            weight = 0.25
+        if any(x in ("tests", "unit_tests", "__tests__") for x in parts):
+            weight = min(weight, 0.3)
+        # prefer package roots inside monorepos
+        if parts[0] in ("packages", "apps", "services") and len(parts) > 1:
+            key = "/".join(parts[:2])
+        else:
+            key = "/".join(parts[:2]) if len(parts) > 1 else parts[0]
+        ctr[key] += weight
     out = []
-    for key, w in ctr.most_common(top_n):
+    for key, w in ctr.most_common(top_n * 2):
         layer = match_layer(key)
         out.append(
             {
@@ -98,6 +104,8 @@ def module_themes(paths: list[str], *, top_n: int = 5) -> list[dict[str, Any]]:
                 "layer_name": layer["name"],
             }
         )
+        if len(out) >= top_n:
+            break
     return out
 
 
