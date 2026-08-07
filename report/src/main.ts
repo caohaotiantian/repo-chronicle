@@ -190,6 +190,28 @@ async function main() {
     },
   ];
   let asking = false;
+  const prefersLight =
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-color-scheme: light)").matches;
+  let theme: "dark" | "light" = (() => {
+    try {
+      const t = localStorage.getItem("rc-theme");
+      if (t === "light" || t === "dark") return t;
+    } catch {
+      /* ignore */
+    }
+    return prefersLight ? "light" : "dark";
+  })();
+  let chatOpen = (() => {
+    try {
+      const v = localStorage.getItem("rc-chat-open");
+      if (v === "0") return false;
+      if (v === "1") return true;
+    } catch {
+      /* ignore */
+    }
+    return typeof window !== "undefined" ? window.innerWidth >= 960 : true;
+  })();
   let selected:
     | {
         kind: "event" | "decision" | "pr" | "issue" | "module";
@@ -1077,12 +1099,81 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
     </div>`;
   }
 
+  function applyTheme() {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem("rc-theme", theme);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function applyChatOpen() {
+    app.classList.toggle("chat-open", chatOpen);
+    try {
+      localStorage.setItem("rc-chat-open", chatOpen ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function wireReveal() {
+    const nodes = app.querySelectorAll(".reveal");
+    if (!("IntersectionObserver" in window)) {
+      nodes.forEach((n) => n.classList.add("in"));
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (e.isIntersecting) {
+            e.target.classList.add("in");
+            io.unobserve(e.target);
+          }
+        }
+      },
+      { rootMargin: "0px 0px -8% 0px", threshold: 0.08 }
+    );
+    nodes.forEach((n) => io.observe(n));
+  }
+
+  function wireNavActive() {
+    const links = [...app.querySelectorAll(".nav-link")] as HTMLElement[];
+    const sections = links
+      .map((l) => document.getElementById(l.dataset.nav || ""))
+      .filter(Boolean) as HTMLElement[];
+    if (!sections.length || !("IntersectionObserver" in window)) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+        if (!visible?.target?.id) return;
+        links.forEach((l) =>
+          l.classList.toggle("active", l.dataset.nav === visible.target.id)
+        );
+      },
+      { rootMargin: "-20% 0px -55% 0px", threshold: [0.1, 0.25, 0.5] }
+    );
+    sections.forEach((s) => io.observe(s));
+  }
+
+  const NAV = [
+    { id: "sec-overview", label: "概览" },
+    { id: "evo-section", label: "探索" },
+    { id: "sec-timeline", label: "时间线" },
+    { id: "sec-pr", label: "PR" },
+    { id: "sec-decisions", label: "决策" },
+  ];
+
   function render() {
     const events = allEvents.slice(0, showEventCount);
     const head = (bundle!.meta.head || "").slice(0, 8);
     const frameCount = modFrames.length;
     const modeInfo = VIZ_CATALOG.find((c) => c.id === vizMode);
+    applyTheme();
 
+    app.className = chatOpen ? "chat-open" : "";
     app.innerHTML = `
       <header class="topbar">
         <div class="brand">
@@ -1093,200 +1184,232 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
             ${repoPath ? ` · <span title="${esc(repoPath)}">本地仓库已关联</span>` : ""}</p>
           </div>
         </div>
+        <nav class="nav" aria-label="主导航">
+          ${NAV.map(
+            (n) =>
+              `<a class="nav-link" href="#${n.id}" data-nav="${n.id}">${n.label}</a>`
+          ).join("")}
+        </nav>
+        <div class="top-actions">
+          <button type="button" class="icon-btn" id="theme-toggle" title="切换明暗主题" aria-label="切换主题">
+            ${theme === "dark" ? "☀" : "☾"}
+          </button>
+          <button type="button" class="icon-btn${chatOpen ? " active" : ""}" id="chat-toggle" title="折叠/展开 AI 问答" aria-label="AI 问答">
+            ✦
+          </button>
+        </div>
       </header>
+      <nav class="nav-mobile" aria-label="移动导航">
+        ${NAV.map(
+          (n) =>
+            `<a class="nav-link" href="#${n.id}" data-nav="${n.id}">${n.label}</a>`
+        ).join("")}
+      </nav>
 
       <main class="main main-wide">
-        <section class="kpis">
-          <div class="kpi"><span>提交</span><strong>${metrics.total_commits ?? "—"}</strong></div>
-          <div class="kpi"><span>作者</span><strong>${metrics.total_authors ?? "—"}</strong></div>
-          <div class="kpi"><span>PR</span><strong>${prs.length || metrics.pull_requests || 0}</strong></div>
-          <div class="kpi"><span>Issue</span><strong>${issues.length || metrics.issues || 0}</strong></div>
+        <section class="section-block reveal" id="sec-overview">
+          <div class="kpis reveal-stagger">
+            <div class="kpi"><span>提交</span><strong>${metrics.total_commits ?? "—"}</strong></div>
+            <div class="kpi"><span>作者</span><strong>${metrics.total_authors ?? "—"}</strong></div>
+            <div class="kpi"><span>PR</span><strong>${prs.length || metrics.pull_requests || 0}</strong></div>
+            <div class="kpi"><span>Issue</span><strong>${issues.length || metrics.issues || 0}</strong></div>
+          </div>
+          ${
+            abstract
+              ? `<section class="story" style="margin-top:16px"><div class="label">总览叙事</div><div class="md">${md(abstract)}</div></section>`
+              : ""
+          }
         </section>
 
-        ${
-          abstract
-            ? `<section class="story"><div class="label">总览叙事</div><div class="md">${md(abstract)}</div></section>`
-            : ""
-        }
-
-        <div class="section-head" id="evo-section">
-          <h2>结构探索 · 共变 / 热力</h2>
-          <span class="hint">${esc(modeInfo?.pros || "")} · 邻域聚焦 · 影响半径</span>
-        </div>
-        <div class="workspace-tools">
-          <div class="search-bar">
-            <input id="ws-search" type="search" placeholder="搜索提炼后的事件 / 决策 / 模块…" value="${esc(searchQ)}" />
-            <button type="button" class="suggest" id="ws-search-btn">搜索</button>
+        <section class="section-block reveal" id="evo-section">
+          <div class="section-head">
+            <h2>结构探索 · 共变 / 热力</h2>
+            <span class="hint">${esc(modeInfo?.pros || "")} · 邻域聚焦 · 影响半径</span>
           </div>
-          <div class="tour-bar">
-            <button type="button" class="btn-send" id="tour-start" style="padding:6px 12px">🧭 开始演进导览</button>
-          </div>
-        </div>
-        <div id="tour-body" class="tour-body ${tourActive ? "open" : ""}"></div>
-        <div id="search-hits" class="search-hits"></div>
-        <section class="evo-panel workspace">
-          ${catalogHtml()}
-          <div class="workspace-grid">
-            <div class="evo-stage-wrap">
-              <div class="evo-stage" id="viz-host"></div>
-              <div class="evo-float" id="evo-meta">准备就绪</div>
+          <div class="workspace-tools">
+            <div class="search-bar">
+              <input id="ws-search" type="search" placeholder="搜索提炼后的事件 / 决策 / 模块…" value="${esc(searchQ)}" />
+              <button type="button" class="suggest" id="ws-search-btn">搜索</button>
             </div>
-            <aside class="inspector">
-              <div class="lbl">检视器 · 影响 / 路径</div>
-              <div id="inspector-body" class="inspector-body"></div>
-              ${
-                globalCochange?.communities?.length
-                  ? `<div class="lbl" style="margin-top:12px">共变社区</div>
-                <ul class="insp-list">${globalCochange.communities
-                  .slice(0, 6)
-                  .map(
-                    (c) =>
-                      `<li><button type="button" data-comm="${esc(c.members[0] || "")}">${esc(c.label)}</button>
-                      <span class="muted">${c.size}</span></li>`
-                  )
-                  .join("")}</ul>`
-                  : ""
-              }
-              ${
-                globalCochange?.layers
-                  ? `<div class="layer-legend">${globalCochange.layers
-                      .map(
-                        (l) =>
-                          `<span class="layer-chip" style="--lc:${esc(l.color)}">${esc(l.name)}</span>`
-                      )
-                      .join("")}</div>`
-                  : ""
-              }
-            </aside>
+            <div class="tour-bar">
+              <button type="button" class="btn-send" id="tour-start" style="padding:6px 12px">🧭 开始演进导览</button>
+            </div>
           </div>
-          <div class="evo-controls">
-            <button type="button" class="btn-send" id="evo-play" style="padding:8px 12px">${playing ? "⏸ 播放中" : "▶ 播放演进"}</button>
-            <button type="button" class="suggest" id="evo-pause">暂停</button>
-            <input id="evo-scrub" type="range" min="0" max="${Math.max(frameCount - 1, 0)}" value="${frameIndex}" style="flex:1;accent-color:var(--green)" />
-            <select id="evo-speed" class="suggest" style="border-radius:8px">
-              <option value="0.5" ${speed === 0.5 ? "selected" : ""}>0.5×</option>
-              <option value="1" ${speed === 1 ? "selected" : ""}>1×</option>
-              <option value="2" ${speed === 2 ? "selected" : ""}>2×</option>
-              <option value="4" ${speed === 4 ? "selected" : ""}>4×</option>
-            </select>
-          </div>
-          <div class="evo-rail" id="evo-rail" title="事件与 PR 标记"></div>
-        </section>
-
-        <div class="section-head">
-          <h2>时间线 · 关键演进事件</h2>
-          <span class="hint">已聚类提炼 · 非原始提交列表 · 点开看说明与关联 commit</span>
-        </div>
-        <div class="timeline">
-          ${events
-            .map((ev) => {
-              const major = (ev.importance || 0) >= MAJOR;
-              const prn = (ev.linked_pr_ids || []).length;
-              const nC = ev.commit_count || (ev.shas || []).length || 1;
-              const mods = (ev.modules || []).slice(0, 3);
-              return `<div class="tl-item${major ? " major" : ""}">
-              <div class="tl-card" data-kind="event" data-id="${esc(ev.id)}">
-                <div class="tl-meta">
-                  <span class="badge date">${shortDate(ev.authored_at)}</span>
-                  <span class="badge type">${esc(TYPE_LABEL[ev.event_type] || ev.event_type)}</span>
-                  ${major ? '<span class="badge major">重点</span>' : ""}
-                  <span class="badge src">${nC} 提交</span>
-                  ${prn ? `<span class="badge src">${prn} PR</span>` : ""}
-                </div>
-                <div class="tl-title">${esc(ev.title)}</div>
-                <div class="tl-summary">${esc(eventSummary(ev))}</div>
+          <div id="tour-body" class="tour-body ${tourActive ? "open" : ""}"></div>
+          <div id="search-hits" class="search-hits"></div>
+          <div class="evo-panel workspace">
+            ${catalogHtml()}
+            <div class="workspace-grid">
+              <div class="evo-stage-wrap">
+                <div class="evo-stage" id="viz-host"></div>
+                <div class="evo-float" id="evo-meta">准备就绪</div>
+              </div>
+              <aside class="inspector">
+                <div class="lbl">检视器 · 影响 / 路径</div>
+                <div id="inspector-body" class="inspector-body"></div>
                 ${
-                  mods.length
-                    ? `<div class="tl-mods">${mods
-                        .map((m) => `<span class="chip">${esc(m.module)}</span>`)
+                  globalCochange?.communities?.length
+                    ? `<div class="lbl" style="margin-top:12px">共变社区</div>
+                  <ul class="insp-list">${globalCochange.communities
+                    .slice(0, 6)
+                    .map(
+                      (c) =>
+                        `<li><button type="button" data-comm="${esc(c.members[0] || "")}">${esc(c.label)}</button>
+                        <span class="muted">${c.size}</span></li>`
+                    )
+                    .join("")}</ul>`
+                    : ""
+                }
+                ${
+                  globalCochange?.layers
+                    ? `<div class="layer-legend">${globalCochange.layers
+                        .map(
+                          (l) =>
+                            `<span class="layer-chip" style="--lc:${esc(l.color)}">${esc(l.name)}</span>`
+                        )
                         .join("")}</div>`
                     : ""
                 }
-              </div>
-            </div>`;
-            })
-            .join("")}
-        </div>
-        ${
-          showEventCount < allEvents.length
-            ? `<button type="button" class="show-more" id="more-events">显示更多（${allEvents.length - showEventCount}）</button>`
-            : ""
-        }
+              </aside>
+            </div>
+            <div class="evo-controls">
+              <button type="button" class="btn-send" id="evo-play" style="padding:8px 12px">${playing ? "⏸ 播放中" : "▶ 播放演进"}</button>
+              <button type="button" class="suggest" id="evo-pause">暂停</button>
+              <input id="evo-scrub" type="range" min="0" max="${Math.max(frameCount - 1, 0)}" value="${frameIndex}" style="flex:1;accent-color:var(--green)" />
+              <select id="evo-speed" class="suggest" style="border-radius:8px">
+                <option value="0.5" ${speed === 0.5 ? "selected" : ""}>0.5×</option>
+                <option value="1" ${speed === 1 ? "selected" : ""}>1×</option>
+                <option value="2" ${speed === 2 ? "selected" : ""}>2×</option>
+                <option value="4" ${speed === 4 ? "selected" : ""}>4×</option>
+              </select>
+            </div>
+            <div class="evo-rail" id="evo-rail" title="事件与 PR 标记"></div>
+          </div>
+        </section>
 
-        <div class="section-head">
-          <h2>Pull Requests</h2>
-          <span class="hint">${prs.length ? "来自 GitHub/GitCode 同步" : "未同步到 PR（检查 Token 或公开 API）"}</span>
-        </div>
-        <div class="decision-list">
-          ${
-            prs.length
-              ? prs
-                  .slice(0, 10)
-                  .map(
-                    (p) => `<div class="dec-card" data-kind="pr" data-id="${esc(p.id)}">
-                <div class="title">#${p.number} ${esc(p.title)}</div>
-                <div class="right">${esc(p.state)}</div>
-                <div style="display:flex;gap:6px;flex-wrap:wrap">
-                  <span class="badge src">${esc(p.platform)}</span>
-                  <span class="badge type">${esc(p.author || "unknown")}</span>
-                  ${p.url ? `<a class="badge type" href="${esc(p.url)}" target="_blank" rel="noreferrer" onclick="event.stopPropagation()">打开 ↗</a>` : ""}
+        <section class="section-block reveal" id="sec-timeline">
+          <div class="section-head">
+            <h2>时间线 · 关键演进事件</h2>
+            <span class="hint">已聚类提炼 · 非原始提交列表 · 点开看说明与关联 commit</span>
+          </div>
+          <div class="timeline reveal-stagger">
+            ${events
+              .map((ev) => {
+                const major = (ev.importance || 0) >= MAJOR;
+                const prn = (ev.linked_pr_ids || []).length;
+                const nC = ev.commit_count || (ev.shas || []).length || 1;
+                const mods = (ev.modules || []).slice(0, 3);
+                return `<div class="tl-item${major ? " major" : ""}">
+                <div class="tl-card" data-kind="event" data-id="${esc(ev.id)}">
+                  <div class="tl-meta">
+                    <span class="badge date">${shortDate(ev.authored_at)}</span>
+                    <span class="badge type">${esc(TYPE_LABEL[ev.event_type] || ev.event_type)}</span>
+                    ${major ? '<span class="badge major">重点</span>' : ""}
+                    <span class="badge src">${nC} 提交</span>
+                    ${prn ? `<span class="badge src">${prn} PR</span>` : ""}
+                  </div>
+                  <div class="tl-title">${esc(ev.title)}</div>
+                  <div class="tl-summary">${esc(eventSummary(ev))}</div>
+                  ${
+                    mods.length
+                      ? `<div class="tl-mods">${mods
+                          .map((m) => `<span class="chip">${esc(m.module)}</span>`)
+                          .join("")}</div>`
+                      : ""
+                  }
                 </div>
-                <div class="one-liner">${esc(oneLine(p.body || "", 120))}</div>
-              </div>`
-                  )
-                  .join("")
-              : `<div class="empty-hint">暂无 PR 数据。公开 GitHub 仓库 init 时会尝试同步；私有仓需 GITHUB_TOKEN / GITCODE_TOKEN。</div>`
+              </div>`;
+              })
+              .join("")}
+          </div>
+          ${
+            showEventCount < allEvents.length
+              ? `<button type="button" class="show-more" id="more-events">显示更多（${allEvents.length - showEventCount}）</button>`
+              : ""
           }
-        </div>
+        </section>
 
-        ${
-          issues.length
-            ? `<div class="section-head"><h2>Issues</h2><span class="hint">平台同步</span></div>
-        <div class="decision-list">${issues
-          .slice(0, 8)
-          .map(
-            (i) => `<div class="dec-card" data-kind="issue" data-id="${esc(i.id)}">
-            <div class="title">#${i.number} ${esc(i.title)}</div>
-            <div class="right">${esc(i.state)}</div>
-            <div class="one-liner">${esc(oneLine(i.body || "", 120))}</div>
-          </div>`
-          )
-          .join("")}</div>`
-            : ""
-        }
+        <section class="section-block reveal" id="sec-pr">
+          <div class="section-head">
+            <h2>Pull Requests</h2>
+            <span class="hint">${prs.length ? "来自 GitHub/GitCode 同步" : "未同步到 PR（检查 Token 或公开 API）"}</span>
+          </div>
+          <div class="decision-list reveal-stagger">
+            ${
+              prs.length
+                ? prs
+                    .slice(0, 10)
+                    .map(
+                      (p) => `<div class="dec-card" data-kind="pr" data-id="${esc(p.id)}">
+                  <div class="title">#${p.number} ${esc(p.title)}</div>
+                  <div class="right">${esc(p.state)}</div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <span class="badge src">${esc(p.platform)}</span>
+                    <span class="badge type">${esc(p.author || "unknown")}</span>
+                    ${p.url ? `<a class="badge type" href="${esc(p.url)}" target="_blank" rel="noreferrer" onclick="event.stopPropagation()">打开 ↗</a>` : ""}
+                  </div>
+                  <div class="one-liner">${esc(oneLine(p.body || "", 120))}</div>
+                </div>`
+                    )
+                    .join("")
+                : `<div class="empty-hint">暂无 PR 数据。公开 GitHub 仓库 init 时会尝试同步；私有仓需 GITHUB_TOKEN / GITCODE_TOKEN。</div>`
+            }
+          </div>
 
-        <div class="section-head">
-          <h2>关键决策</h2>
-          <span class="hint">点击可查看关联文件、共变与 diff</span>
-        </div>
-        <div class="decision-list">
-          ${topDecisions
+          ${
+            issues.length
+              ? `<div class="section-head" style="margin-top:20px"><h2>Issues</h2><span class="hint">平台同步</span></div>
+          <div class="decision-list">${issues
+            .slice(0, 8)
             .map(
-              (d) => `<div class="dec-card" data-kind="decision" data-id="${esc(d.id)}">
-              <div class="title">${esc(d.title)}</div>
-              <div class="right">${(d.confidence ?? 0).toFixed(2)}</div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <span class="badge ${esc(d.status)}">${esc(d.status)}</span>
-                <span class="badge src">${esc(d.source_type)}</span>
-              </div>
-              <div class="one-liner">${esc(
-                oneLine(
-                  narrativeFor(bundle!, "decision_rationale", d.id) ||
-                    d.decision ||
-                    "",
-                  140
-                )
-              )}</div>
+              (i) => `<div class="dec-card" data-kind="issue" data-id="${esc(i.id)}">
+              <div class="title">#${i.number} ${esc(i.title)}</div>
+              <div class="right">${esc(i.state)}</div>
+              <div class="one-liner">${esc(oneLine(i.body || "", 120))}</div>
             </div>`
             )
-            .join("")}
-        </div>
+            .join("")}</div>`
+              : ""
+          }
+        </section>
+
+        <section class="section-block reveal" id="sec-decisions">
+          <div class="section-head">
+            <h2>关键决策</h2>
+            <span class="hint">提炼后的决策 · 证据可下钻</span>
+          </div>
+          <div class="decision-list reveal-stagger">
+            ${topDecisions
+              .map(
+                (d) => `<div class="dec-card" data-kind="decision" data-id="${esc(d.id)}">
+                <div class="title">${esc(d.title)}</div>
+                <div class="right">${(d.confidence ?? 0).toFixed(2)}</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  <span class="badge ${esc(d.status)}">${esc(d.status)}</span>
+                  <span class="badge src">${esc(d.source_type)}</span>
+                </div>
+                <div class="one-liner">${esc(
+                  oneLine(
+                    narrativeFor(bundle!, "decision_rationale", d.id) ||
+                      d.decision ||
+                      "",
+                    140
+                  )
+                )}</div>
+              </div>`
+              )
+              .join("")}
+          </div>
+        </section>
       </main>
 
-      <aside class="chat">
+      <aside class="chat" id="chat-panel" aria-label="AI 问答">
         <div class="chat-head">
-          <h2>AI 问答</h2>
-          <p>基于本地 Git 索引 + 同步的 PR/Issue 证据。请用 serve 启动以启用模型。</p>
+          <div class="chat-titles">
+            <h2>AI 问答</h2>
+            <p>基于本地 Git 索引 + 同步的 PR/Issue。可随时折叠。</p>
+          </div>
+          <button type="button" class="icon-btn" id="chat-close" title="折叠问答">✕</button>
         </div>
         <div class="chat-msgs" id="chat-msgs">
           ${chat
@@ -1332,9 +1455,11 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
         </div>
       </aside>
 
+      <button type="button" class="chat-fab" id="chat-fab">✦ AI 问答</button>
       <div class="modal-backdrop" id="backdrop"></div>
       <div class="modal" id="modal" role="dialog"></div>
     `;
+    applyChatOpen();
 
     // evolution rail markers
     const rail = document.getElementById("evo-rail");
@@ -1559,13 +1684,54 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
         send();
       }
     });
+    document.getElementById("theme-toggle")?.addEventListener("click", () => {
+      theme = theme === "dark" ? "light" : "dark";
+      applyTheme();
+      const btn = document.getElementById("theme-toggle");
+      if (btn) btn.textContent = theme === "dark" ? "☀" : "☾";
+      paintViz();
+    });
+    const setChat = (open: boolean) => {
+      chatOpen = open;
+      applyChatOpen();
+      document
+        .getElementById("chat-toggle")
+        ?.classList.toggle("active", chatOpen);
+    };
+    document.getElementById("chat-toggle")?.addEventListener("click", () =>
+      setChat(!chatOpen)
+    );
+    document.getElementById("chat-close")?.addEventListener("click", () =>
+      setChat(false)
+    );
+    document.getElementById("chat-fab")?.addEventListener("click", () =>
+      setChat(true)
+    );
+    app.querySelectorAll(".nav-link").forEach((a) => {
+      a.addEventListener("click", (e) => {
+        const id = (a as HTMLElement).dataset.nav;
+        if (!id) return;
+        e.preventDefault();
+        document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+
+    wireReveal();
+    wireNavActive();
     if (selected) paintModal();
   }
 
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeModal();
+    if (e.key === "Escape") {
+      if (selected) closeModal();
+      else if (chatOpen && window.innerWidth < 960) {
+        chatOpen = false;
+        applyChatOpen();
+      }
+    }
   });
 
+  applyTheme();
   render();
 }
 
