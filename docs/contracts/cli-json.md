@@ -148,7 +148,9 @@ P0 最小集：`metrics` + `head` + `indexed_at`；`epochs`/`top_decisions` 在�
 }
 ```
 
-### `query search --text`
+### `query search --q` (alias `--query`)
+
+> Note: do **not** use `--text` for keywords — it conflicts with human/plain mode flags on other commands. Use `--q` / `--query`.
 
 ```json
 {

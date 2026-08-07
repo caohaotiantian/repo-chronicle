@@ -12,6 +12,8 @@ _HOST_MAP = (
     (re.compile(r"github\.com", re.I), "github"),
     (re.compile(r"gitcode\.com", re.I), "gitcode"),
     (re.compile(r"gitcode\.net", re.I), "gitcode"),
+    # AtomGit is a common mirror host for CN ecosystems; treat as gitcode family
+    (re.compile(r"atomgit\.com", re.I), "gitcode"),
 )
 
 

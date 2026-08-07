@@ -53,6 +53,7 @@ repo-chronicle commit --assist --constraint "…" --rejected "…|reason"  # 默
 |------|------|
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 安装、配置、查询、报告 |
 | [docs/SAMPLE_REPORT.md](docs/SAMPLE_REPORT.md) | jiuwenswarm 样例验收 |
+| [docs/VALIDATION_REPORT.md](docs/VALIDATION_REPORT.md) | 真实仓验证报告 |
 | [docs/contracts/](docs/contracts/) | CLI/Schema/平台/动画契约 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更 |
 | [docs/PRODUCT_ROADMAP.md](docs/PRODUCT_ROADMAP.md) | 阶段进度 |

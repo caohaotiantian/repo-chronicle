@@ -19,6 +19,7 @@
 | `github.com` | github |
 | `gitcode.com` | gitcode |
 | `gitcode.net` | gitcode |
+| `atomgit.com` | gitcode（族；API 仍走 GitCodeProvider 配置） |
 
 可配置覆盖：`[platforms.github].owner/name`。
 
@@ -33,15 +34,15 @@
 | 项 | 值 |
 |----|-----|
 | Base | `https://api.github.com` |
-| Auth | `Authorization: Bearer $GITHUB_TOKEN`（或 `GH_TOKEN`） |
+| Auth | `Authorization: Bearer $GITHUB_TOKEN`（或 `GH_TOKEN`）；**公开仓可无 Token** |
 | Accept | `application/vnd.github+json` |
 | List PRs | `GET /repos/{owner}/{repo}/pulls?state=all&per_page=100&page=` |
 | PR detail | `GET /repos/{owner}/{repo}/pulls/{n}` |
-| PR commits | `GET /repos/{owner}/{repo}/pulls/{n}/commits` |
-| PR reviews | `GET /repos/{owner}/{repo}/pulls/{n}/reviews` |
+| PR commits | `GET /repos/{owner}/{repo}/pulls/{n}/commits`（默认仅 token 模式） |
+| PR reviews | `GET /repos/{owner}/{repo}/pulls/{n}/reviews`（默认仅 token 模式） |
 | Issues | `GET /repos/{owner}/{repo}/issues?state=all`（过滤 `pull_request` 字段存在的项） |
-| 分页 | Link header `rel=next` |
-| 限流 | 遵循 `X-RateLimit-*`；429 指数退避 |
+| 分页 | Link header `rel=next`；默认 `max_items=50` |
+| 限流 | 遵循 `X-RateLimit-*`；无 Token 时遇 403 停止分页 |
 
 映射：title/body/state/user.login/base.ref/head.ref/merged_at/html_url → Canonical。
 

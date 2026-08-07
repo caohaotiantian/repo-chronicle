@@ -2,6 +2,19 @@
 
 All notable changes to **repo-chronicle** are documented here.
 
+## [0.1.1] — 2026-08-07
+
+### Fixed
+
+- `query search`: renamed keywords flag to `--q`/`--query` (conflicted with `--json/--text`)
+- GitHub provider: public repos sync without token (bounded `max_items`, optional details)
+- Issues listing skips PR rows until enough real issues collected
+- Detect `atomgit.com` remotes as gitcode-family for platform routing
+
+### Docs
+
+- `docs/VALIDATION_REPORT.md` — jiuwenswarm GitHub + AtomGit real-repo validation
+
 ## [0.1.0] — 2026-08-07
 
 ### Added

@@ -76,7 +76,7 @@ def test_github_list_and_store(tmp_path) -> None:
 
     transport = httpx.MockTransport(handler)
     client = httpx.Client(transport=transport, base_url="https://api.github.com")
-    provider = GitHubProvider(token="fake", client=client)
+    provider = GitHubProvider(token="fake", client=client, fetch_details=True)
     ref = CanonicalRepoRef(
         platform="github", owner="acme", name="demo", remote_url="https://github.com/acme/demo"
     )

@@ -198,15 +198,15 @@ def query_history(
 
 @query_app.command("search")
 def query_search(
-    text: str = typer.Option(..., "--text"),
+    q: str = typer.Option(..., "--q", "--query", help="Search keywords"),
     path: Optional[Path] = typer.Option(None, "--path"),
     limit: int = typer.Option(30, "--limit"),
-    json_out: bool = typer.Option(True, "--json/--text"),
+    json_out: bool = typer.Option(True, "--json/--plain"),
 ) -> None:
     """Keyword search across commits, decisions, events."""
     repo = _repo(path)
     try:
-        data = query_api.query_search(repo, text, limit=limit)
+        data = query_api.query_search(repo, q, limit=limit)
     except FileNotFoundError as e:
         if json_out:
             emit_error("query.search", "not_initialized", str(e))

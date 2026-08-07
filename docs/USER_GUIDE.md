@@ -77,7 +77,7 @@ repo-chronicle query timeline --json --limit 20
 repo-chronicle query why --file src/auth --json
 repo-chronicle query why --q "jwt" --json
 repo-chronicle query history --file src/auth/service.py --json
-repo-chronicle query search --text "refactor" --json
+repo-chronicle query search --q "refactor" --json
 ```
 
 安装 Skill：复制 `skills/repo-chronicle` 到宿主 skill 目录。契约见 `docs/contracts/cli-json.md`。

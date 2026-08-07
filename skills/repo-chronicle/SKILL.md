@@ -39,7 +39,7 @@ repo-chronicle query timeline --path . --json
 repo-chronicle query why --path . --file src/foo --json
 repo-chronicle query why --path . --q "auth" --json
 repo-chronicle query history --path . --file src/foo --json
-repo-chronicle query search --path . --text "migrate" --json
+repo-chronicle query search --path . --q "migrate" --json
 repo-chronicle export --path . --out ./report-data --json
 repo-chronicle serve --path . --port 8787
 ```

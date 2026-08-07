@@ -143,7 +143,11 @@ def sync_platforms(
     gc_cfg = platforms.get("gitcode", {})
     if gh_cfg.get("enabled", True):
         providers.append(
-            GitHubProvider(token_env=gh_cfg.get("token_env", "GITHUB_TOKEN"))
+            GitHubProvider(
+                token_env=gh_cfg.get("token_env", "GITHUB_TOKEN"),
+                max_items=int(gh_cfg.get("max_items", 50)),
+                fetch_details=gh_cfg.get("fetch_details"),
+            )
         )
     if gc_cfg.get("enabled", True):
         providers.append(
@@ -158,11 +162,15 @@ def sync_platforms(
             ref = provider.detect(repo_path)
             if ref is None:
                 continue
-            if not getattr(provider, "token", None):
+            token = getattr(provider, "token", None)
+            # GitHub public API works without token; GitCode still needs token.
+            if provider.name == "gitcode" and not token:
                 warnings.append(f"{provider.name}_token_missing_skip")
                 if require:
                     raise RuntimeError(f"{provider.name} token required")
                 continue
+            if provider.name == "github" and not token:
+                warnings.append("github_public_unauthenticated")
             try:
                 prs = provider.list_pull_requests(ref)
                 issues = provider.list_issues(ref)
@@ -181,6 +189,8 @@ def sync_platforms(
                     (ref.platform, ref.owner, ref.name, ref.remote_url),
                 )
                 store._conn.commit()
+                if not prs and not issues and provider.name == "github" and not token:
+                    warnings.append("github_public_empty_or_rate_limited")
             except Exception as e:  # noqa: BLE001 — surface as warning
                 warnings.append(f"{provider.name}_sync_error:{e}")
                 if require:

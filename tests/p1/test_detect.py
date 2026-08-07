@@ -23,5 +23,13 @@ def test_gitcode() -> None:
     assert ref.name == "proj"
 
 
+def test_atomgit_as_gitcode_family() -> None:
+    ref = parse_remote_url("https://atomgit.com/openJiuwen/jiuwenswarm.git")
+    assert ref is not None
+    assert ref.platform == "gitcode"
+    assert ref.owner == "openJiuwen"
+    assert ref.name == "jiuwenswarm"
+
+
 def test_unknown() -> None:
     assert parse_remote_url("https://example.com/a/b.git") is None

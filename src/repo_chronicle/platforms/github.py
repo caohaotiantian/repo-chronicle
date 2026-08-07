@@ -37,11 +37,19 @@ class GitHubProvider:
         token_env: str = "GITHUB_TOKEN",
         base_url: str = "https://api.github.com",
         client: httpx.Client | None = None,
+        max_items: int = 50,
+        fetch_details: bool | None = None,
     ) -> None:
         self.token = token or os.environ.get(token_env) or os.environ.get("GH_TOKEN")
         self.base_url = base_url.rstrip("/")
         self._client = client
         self._owns_client = client is None
+        # Public unauthenticated API works for public repos (low rate limit).
+        self.max_items = max_items
+        # Reviews/commits N+1: only with token by default
+        self.fetch_details = (
+            bool(self.token) if fetch_details is None else fetch_details
+        )
 
     def _get_client(self) -> httpx.Client:
         if self._client is not None:
@@ -68,22 +76,34 @@ class GitHubProvider:
                 return ref
         return None
 
-    def _paginate(self, path: str, params: dict[str, Any] | None = None) -> list[dict]:
+    def _paginate(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        *,
+        max_items: int | None = None,
+    ) -> list[dict]:
         client = self._get_client()
         params = dict(params or {})
-        params.setdefault("per_page", 100)
+        params.setdefault("per_page", min(100, max_items or 100))
         page = 1
         items: list[dict] = []
+        limit = max_items if max_items is not None else 10_000
         while True:
             params["page"] = page
             resp = client.get(path, params=params)
             if resp.status_code == 404:
                 return items
+            if resp.status_code == 403 and not self.token:
+                # rate limit / forbidden without token
+                break
             resp.raise_for_status()
             batch = resp.json()
             if not isinstance(batch, list):
                 break
             items.extend(batch)
+            if len(items) >= limit:
+                return items[:limit]
             link = resp.headers.get("Link", "")
             if 'rel="next"' not in link:
                 break
@@ -95,10 +115,13 @@ class GitHubProvider:
     def list_pull_requests(
         self, ref: CanonicalRepoRef, since: datetime | None = None
     ) -> list[CanonicalPullRequest]:
-        if not self.token:
-            return []
+        # Public repos work without token; private need token.
         path = f"/repos/{ref.owner}/{ref.name}/pulls"
-        raw = self._paginate(path, {"state": "all", "sort": "updated", "direction": "desc"})
+        raw = self._paginate(
+            path,
+            {"state": "all", "sort": "updated", "direction": "desc"},
+            max_items=self.max_items,
+        )
         out: list[CanonicalPullRequest] = []
         for pr in raw:
             updated = _parse_dt(pr.get("updated_at"))
@@ -106,8 +129,14 @@ class GitHubProvider:
                 continue
             number = int(pr["number"])
             pr_id = f"github:pr:{number}"
-            reviews = self._list_reviews(ref, number)
-            commits = self._list_pr_commits(ref, number)
+            reviews: list[CanonicalReview] = []
+            commits: list[str] = []
+            if self.fetch_details:
+                reviews = self._list_reviews(ref, number)
+                commits = self._list_pr_commits(ref, number)
+            # merge commit sha if present on list payload
+            if pr.get("merge_commit_sha"):
+                commits = list(dict.fromkeys([*commits, pr["merge_commit_sha"]]))
             out.append(
                 CanonicalPullRequest(
                     id=pr_id,
@@ -155,10 +184,14 @@ class GitHubProvider:
     def list_issues(
         self, ref: CanonicalRepoRef, since: datetime | None = None
     ) -> list[CanonicalIssue]:
-        if not self.token:
-            return []
+        """List issues only (GitHub /issues also returns PRs — skip those)."""
         path = f"/repos/{ref.owner}/{ref.name}/issues"
-        raw = self._paginate(path, {"state": "all", "sort": "updated", "direction": "desc"})
+        # Over-fetch because many rows may be PRs
+        raw = self._paginate(
+            path,
+            {"state": "all", "sort": "updated", "direction": "desc"},
+            max_items=max(self.max_items * 3, self.max_items),
+        )
         out: list[CanonicalIssue] = []
         for issue in raw:
             if "pull_request" in issue:
@@ -188,4 +221,6 @@ class GitHubProvider:
                     platform="github",
                 )
             )
+            if len(out) >= self.max_items:
+                break
         return out
