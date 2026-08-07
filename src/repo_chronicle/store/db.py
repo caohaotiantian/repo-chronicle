@@ -649,10 +649,16 @@ class Store:
         until: str | None = None,
         path: str | None = None,
         limit: int = 100,
+        enrich: bool = True,
     ) -> dict[str, Any]:
+        from repo_chronicle.analyze.summarize import (
+            module_themes,
+            synthesize_event_summary,
+        )
+
         rows = self._conn.execute(
             """
-            SELECT id, epoch_id, title, event_type, primary_sha, paths_json,
+            SELECT id, epoch_id, title, event_type, primary_sha, shas_json, paths_json,
                    linked_pr_ids_json, importance, authored_at
             FROM events ORDER BY authored_at ASC
             """
@@ -672,19 +678,75 @@ class Store:
                 p == path or p.startswith(path.rstrip("/") + "/") for p in paths
             ):
                 continue
-            events.append(
-                {
-                    "id": r["id"],
-                    "epoch_id": r["epoch_id"],
-                    "title": r["title"],
-                    "event_type": r["event_type"],
-                    "primary_sha": r["primary_sha"],
-                    "authored_at": iso,
-                    "paths": paths,
-                    "linked_pr_ids": json.loads(r["linked_pr_ids_json"] or "[]"),
-                    "importance": float(r["importance"] or 0),
-                }
-            )
+            shas = json.loads(r["shas_json"] or "[]")
+            if r["primary_sha"] and r["primary_sha"] not in shas:
+                shas = [r["primary_sha"], *shas]
+            prs = json.loads(r["linked_pr_ids_json"] or "[]")
+            item: dict[str, Any] = {
+                "id": r["id"],
+                "epoch_id": r["epoch_id"],
+                "title": r["title"],
+                "event_type": r["event_type"],
+                "primary_sha": r["primary_sha"],
+                "shas": shas,
+                "commit_count": max(len(shas), 1),
+                "authored_at": iso,
+                "paths": paths,
+                "modules": module_themes(paths, top_n=4) if enrich else [],
+                "linked_pr_ids": prs,
+                "importance": float(r["importance"] or 0),
+            }
+            if enrich and shas:
+                # supporting commits (evidence), not the headline
+                placeholders = ",".join("?" * min(len(shas), 40))
+                commit_rows = self._conn.execute(
+                    f"""
+                    SELECT sha, summary, authored_at, author_name
+                    FROM commits WHERE sha IN ({placeholders})
+                    ORDER BY authored_at ASC
+                    """,
+                    shas[:40],
+                ).fetchall()
+                subjects = [c["summary"] for c in commit_rows] or [r["title"]]
+                day0 = (
+                    datetime.fromtimestamp(
+                        int(commit_rows[0]["authored_at"]), tz=timezone.utc
+                    ).strftime("%Y-%m-%d")
+                    if commit_rows
+                    else iso[:10]
+                )
+                day1 = (
+                    datetime.fromtimestamp(
+                        int(commit_rows[-1]["authored_at"]), tz=timezone.utc
+                    ).strftime("%Y-%m-%d")
+                    if commit_rows
+                    else iso[:10]
+                )
+                range_s = day0 if day0 == day1 else f"{day0} → {day1}"
+                item["summary"] = synthesize_event_summary(
+                    subjects,
+                    event_type=r["event_type"] or "other",
+                    paths=paths,
+                    commit_count=len(shas),
+                    pr_count=len(prs),
+                    authored_range=range_s,
+                )
+                item["commits"] = [
+                    {
+                        "sha": c["sha"],
+                        "summary": c["summary"],
+                        "authored_at": datetime.fromtimestamp(
+                            int(c["authored_at"]), tz=timezone.utc
+                        ).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "author": c["author_name"],
+                    }
+                    for c in commit_rows
+                ]
+                item["date_range"] = [day0, day1]
+            else:
+                item["summary"] = ""
+                item["commits"] = []
+            events.append(item)
             if len(events) >= limit:
                 break
         return {"events": events, "total": len(events)}

@@ -22,6 +22,11 @@ type TourStep = {
   description: string;
   event_ids?: string[];
   path_hints?: string[];
+  modules?: Array<{ module: string; layer_name?: string }>;
+  commit_count?: number;
+  cta?: string;
+  event_type?: string;
+  authored_at?: string;
 };
 
 type CochangePayload = {
@@ -157,10 +162,21 @@ async function main() {
   const issues = bundle.facts.issues || [];
 
   const MAJOR = 0.35;
-  const allEvents = [...bundle.facts.events].sort(
-    (a, b) => (b.importance || 0) - (a.importance || 0)
+  // Chronological evolution (oldest first); importance only for badges
+  const allEvents = [...bundle.facts.events].sort((a, b) => {
+    const ta = a.authored_at || "";
+    const tb = b.authored_at || "";
+    if (ta !== tb) return ta < tb ? -1 : 1;
+    return (b.importance || 0) - (a.importance || 0);
+  });
+  // show more high-signal events first window: all major + fill
+  const majorIds = new Set(
+    allEvents.filter((e) => (e.importance || 0) >= MAJOR).map((e) => e.id)
   );
-  let showEventCount = Math.min(10, allEvents.length);
+  let showEventCount = Math.min(
+    Math.max(12, majorIds.size + 4),
+    allEvents.length
+  );
   const topDecisions = [...bundle.facts.decisions]
     .sort((a, b) => (b.confidence || 0) - (a.confidence || 0))
     .slice(0, 8);
@@ -185,6 +201,7 @@ async function main() {
   let exploreTeardown: (() => void) | null = null;
   let exploreLoading = false;
   let exploreError: string | null = null;
+  let showRaw = false;
 
   let vizMode: VizModeId = "dual";
   let frameIndex = Math.max(0, modFrames.length - 1);
@@ -232,12 +249,26 @@ async function main() {
 
   function eventSummary(ev: Bundle["facts"]["events"][0]): string {
     const narr = narrativeFor(bundle!, "event_story", ev.id);
-    if (narr) return oneLine(narr.replace(/^#+\s*.+\n*/, ""), 150);
-    const n = (ev.linked_pr_ids || []).length;
-    return n
-      ? `关联 ${n} 个 PR · ${(ev.paths || []).length} 路径`
-      : `${ev.event_type}`;
+    if (narr) return oneLine(narr.replace(/^#+\s*.+\n*/, ""), 160);
+    if (ev.summary) return oneLine(ev.summary.replace(/\*\*/g, ""), 160);
+    const n = ev.commit_count || (ev.shas || []).length || 1;
+    const mods = (ev.modules || []).map((m) => m.module).slice(0, 3);
+    const bits = [`${n} 次提交归纳`];
+    if (mods.length) bits.push(mods.join(" · "));
+    const prn = (ev.linked_pr_ids || []).length;
+    if (prn) bits.push(`${prn} PR`);
+    return bits.join(" · ");
   }
+
+  const TYPE_LABEL: Record<string, string> = {
+    feature: "能力",
+    refactor: "重构",
+    release: "发布",
+    infra: "基建",
+    docs: "文档",
+    milestone: "里程碑",
+    other: "变更",
+  };
 
   function openItem(
     kind: "event" | "decision" | "pr" | "issue" | "module",
@@ -248,6 +279,7 @@ async function main() {
     exploreTeardown = null;
     exploreError = null;
     exploreLoading = false;
+    showRaw = false;
     selected = { kind, id, extra };
     paintModal();
   }
@@ -433,27 +465,56 @@ async function main() {
         .filter(Boolean);
       const cacheKey = `event:${ev.id}`;
       const cached = exploreCache.get(cacheKey);
+      const nCommits = ev.commit_count || (ev.shas || []).length || 1;
+      const commits = ev.commits || [];
+      const mods = (ev.modules || [])
+        .map((m) => m.module)
+        .slice(0, 6);
+      const story = narr || ev.summary || "_暂无提炼说明_";
 
       modal.innerHTML = `
         <div class="modal-head">
           <div style="flex:1;min-width:0">
-            <span class="badge type">${esc(ev.event_type)}</span>
+            <span class="badge type">${esc(TYPE_LABEL[ev.event_type] || ev.event_type)}</span>
             ${(ev.importance || 0) >= MAJOR ? '<span class="badge major">重点</span>' : ""}
+            <span class="badge src">${nCommits} 次提交归纳</span>
             <h3>${esc(ev.title)}</h3>
           </div>
           <button type="button" class="modal-close" id="modal-x">✕</button>
         </div>
         <div class="modal-body">
-          <div class="block"><div class="lbl">叙事</div><div class="md">${md(narr || "_暂无专门叙事_")}</div></div>
+          <div class="block">
+            <div class="lbl">提炼说明</div>
+            <div class="md">${md(story)}</div>
+          </div>
           <div class="block">
             <div class="lbl">要点</div>
             <div class="md">
-- **时间**：${shortDate(ev.authored_at)}
-- **commit**：\`${esc(ev.primary_sha.slice(0, 12))}\`
+- **时间**：${esc((ev.date_range && ev.date_range[0] !== ev.date_range[1]) ? `${ev.date_range[0]} → ${ev.date_range[1]}` : shortDate(ev.authored_at))}
 - **重要度**：${(ev.importance ?? 0).toFixed(2)}
+- **聚合提交**：${nCommits} 次（一对多）
+${mods.length ? `- **主题模块**：${mods.map((m) => `\`${m}\``).join(" · ")}` : ""}
 ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join(", ")}` : ""}
             </div>
-            <button type="button" class="details-toggle" id="seek-evo">在模块演进图中定位</button>
+            <button type="button" class="details-toggle" id="seek-evo">在演进图中定位</button>
+          </div>
+          <div class="block">
+            <div class="lbl">关联提交 <span class="muted">（支撑证据，点击展开）</span></div>
+            <button type="button" class="show-more" id="toggle-commits" style="margin:0">${showRaw ? "收起提交列表" : `显示 ${nCommits} 条关联提交`}</button>
+            <div id="commits-panel" style="display:${showRaw ? "block" : "none"};margin-top:8px">
+              <ul class="commit-evidence">${
+                commits.length
+                  ? commits
+                      .map(
+                        (c) =>
+                          `<li><code>${esc(c.sha.slice(0, 10))}</code>
+                          <span class="muted">${esc(shortDate(c.authored_at))}</span>
+                          <div class="q">${esc(c.summary)}</div></li>`
+                      )
+                      .join("")
+                  : `<li class="muted small">导出包中无提交明细；服务端 explore 会补全文件变更。</li>`
+              }</ul>
+            </div>
           </div>
           ${
             linked.length
@@ -480,6 +541,10 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
           </div>
         </div>`;
       document.getElementById("modal-x")?.addEventListener("click", closeModal);
+      document.getElementById("toggle-commits")?.addEventListener("click", () => {
+        showRaw = !showRaw;
+        paintModal();
+      });
       document.getElementById("seek-evo")?.addEventListener("click", () => {
         document
           .getElementById("evo-section")
@@ -522,11 +587,12 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
       return;
     }
 
-    // decision
+    // decision — lead with refined decision text; evidence is drill-down
     const d = bundle!.facts.decisions.find((x) => x.id === selected!.id)!;
     const narr = narrativeFor(bundle!, "decision_rationale", d.id);
     const cacheKey = `decision:${d.id}`;
     const cached = exploreCache.get(cacheKey);
+    const body = narr || d.decision || d.context || "_无提炼说明_";
 
     modal.innerHTML = `
       <div class="modal-head">
@@ -538,19 +604,24 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
         <button type="button" class="modal-close" id="modal-x">✕</button>
       </div>
       <div class="modal-body">
-        <div class="block"><div class="lbl">叙事</div><div class="md">${md(narr || d.decision || "_无_")}</div></div>
+        <div class="block"><div class="lbl">决策说明（提炼）</div><div class="md">${md(body)}</div></div>
+        ${
+          d.context && d.context !== d.decision
+            ? `<div class="block"><div class="lbl">背景</div><div class="md">${md(d.context)}</div></div>`
+            : ""
+        }
         <div class="block">
-          <div class="lbl">证据</div>
+          <div class="lbl">支撑证据 <span class="muted">（来源引用，非原始流水账）</span></div>
           <ul class="ev-list">${(d.evidence || [])
-            .slice(0, 6)
+            .slice(0, 8)
             .map(
               (e) =>
-                `<li><div class="k">${esc(e.kind)} · ${esc(e.ref)}</div><div class="q">${esc(e.quote || "")}</div></li>`
+                `<li><div class="k">${esc(e.kind)} · <code>${esc(e.ref.slice(0, 14))}</code></div><div class="q">${esc(e.quote || "")}</div></li>`
             )
-            .join("")}</ul>
+            .join("") || "<li class=\"muted small\">无证据</li>"}</ul>
         </div>
         <div class="block">
-          <div class="lbl">变更探索</div>
+          <div class="lbl">相关文件变更</div>
           <div id="explore-zone">${
             exploreLoading
               ? `<div class="muted small">解析变更文件与共变关系…</div>`
@@ -851,6 +922,92 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
     paintInspector();
   }
 
+  function paintTourChrome() {
+    const box = document.getElementById("tour-body");
+    if (!box) return;
+    if (!tourActive || !tour.length) {
+      box.classList.remove("open");
+      box.innerHTML = "";
+      return;
+    }
+    const step = tour[tourStep];
+    if (!step) return;
+    box.classList.add("open");
+    const dots = tour
+      .map(
+        (_, i) =>
+          `<button type="button" class="tour-dot${i === tourStep ? " on" : ""}" data-tour-i="${i}" aria-label="步骤 ${i + 1}"></button>`
+      )
+      .join("");
+    const mods = (step.modules || step.path_hints || [])
+      .slice(0, 4)
+      .map((m) => {
+        const label = typeof m === "string" ? m : m.module;
+        return `<button type="button" class="chip" data-tour-mod="${esc(label)}">${esc(label)}</button>`;
+      })
+      .join("");
+    box.innerHTML = `
+      <div class="tour-player">
+        <div class="tour-progress">${dots}</div>
+        <div class="tour-step-head">
+          <span class="badge type">${step.order} / ${tour.length}</span>
+          ${step.event_type ? `<span class="badge type">${esc(TYPE_LABEL[step.event_type] || step.event_type)}</span>` : ""}
+          ${step.commit_count && step.commit_count > 1 ? `<span class="badge src">${step.commit_count} 提交</span>` : ""}
+          ${step.authored_at ? `<span class="badge date">${esc(shortDate(step.authored_at))}</span>` : ""}
+        </div>
+        <h3 class="tour-title">${esc(step.title)}</h3>
+        <div class="tour-desc md">${md(step.description)}</div>
+        ${mods ? `<div class="tour-mods">${mods}</div>` : ""}
+        <div class="tour-actions">
+          <button type="button" class="suggest" id="tour-prev2" ${tourStep <= 0 ? "disabled" : ""}>← 上一步</button>
+          <button type="button" class="btn-send" id="tour-next2" style="padding:8px 14px">
+            ${tourStep >= tour.length - 1 ? "完成" : "下一步 →"}
+          </button>
+          ${
+            step.event_ids?.[0]
+              ? `<button type="button" class="suggest" id="tour-open-ev">打开此事件</button>`
+              : ""
+          }
+          <button type="button" class="details-toggle" id="tour-close">退出导览</button>
+        </div>
+        ${step.cta ? `<p class="tour-cta muted small">${esc(step.cta)}</p>` : ""}
+      </div>`;
+    box.querySelectorAll("[data-tour-i]").forEach((b) => {
+      b.addEventListener("click", () => {
+        tourStep = Number((b as HTMLElement).dataset.tourI);
+        applyTourStep();
+      });
+    });
+    box.querySelectorAll("[data-tour-mod]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const p = (b as HTMLElement).dataset.tourMod!;
+        pushPath(p);
+        void loadImpact(p);
+        paintViz();
+      });
+    });
+    document.getElementById("tour-prev2")?.addEventListener("click", () => {
+      tourStep = Math.max(0, tourStep - 1);
+      applyTourStep();
+    });
+    document.getElementById("tour-next2")?.addEventListener("click", () => {
+      if (tourStep >= tour.length - 1) {
+        tourActive = false;
+        paintTourChrome();
+        return;
+      }
+      tourStep += 1;
+      applyTourStep();
+    });
+    document.getElementById("tour-open-ev")?.addEventListener("click", () => {
+      if (step.event_ids?.[0]) openItem("event", step.event_ids[0]);
+    });
+    document.getElementById("tour-close")?.addEventListener("click", () => {
+      tourActive = false;
+      paintTourChrome();
+    });
+  }
+
   function applyTourStep() {
     const step = tour[tourStep];
     if (!step) return;
@@ -861,23 +1018,20 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
     }
     if (step.event_ids?.[0]) {
       seekEvent(step.event_ids[0]);
-    }
-    paintViz();
-    const box = document.getElementById("tour-body");
-    if (box) {
-      box.innerHTML = `<div class="tour-step"><span class="badge type">${step.order}/${tour.length}</span>
-        <strong>${esc(step.title)}</strong>
-        <p>${esc(step.description)}</p>
-        ${
-          step.event_ids?.[0]
-            ? `<button type="button" class="details-toggle" data-tour-ev="${esc(step.event_ids[0])}">打开事件</button>`
-            : ""
-        }
-      </div>`;
-      box.querySelector("[data-tour-ev]")?.addEventListener("click", () => {
-        openItem("event", (box.querySelector("[data-tour-ev]") as HTMLElement).dataset.tourEv!);
+      // flash timeline card
+      document.querySelectorAll(".tl-card").forEach((el) => {
+        el.classList.toggle(
+          "active",
+          (el as HTMLElement).dataset.id === step.event_ids![0]
+        );
       });
     }
+    paintViz();
+    paintTourChrome();
+    document.getElementById("tour-body")?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
   }
 
   function catalogHtml(): string {
@@ -961,13 +1115,11 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
         </div>
         <div class="workspace-tools">
           <div class="search-bar">
-            <input id="ws-search" type="search" placeholder="搜索事件 / 决策 / 关键词…" value="${esc(searchQ)}" />
+            <input id="ws-search" type="search" placeholder="搜索提炼后的事件 / 决策 / 模块…" value="${esc(searchQ)}" />
             <button type="button" class="suggest" id="ws-search-btn">搜索</button>
           </div>
           <div class="tour-bar">
-            <button type="button" class="btn-send" id="tour-start" style="padding:6px 12px">🧭 演进导览</button>
-            <button type="button" class="suggest" id="tour-prev" ${tour.length ? "" : "disabled"}>上一步</button>
-            <button type="button" class="suggest" id="tour-next" ${tour.length ? "" : "disabled"}>下一步</button>
+            <button type="button" class="btn-send" id="tour-start" style="padding:6px 12px">🧭 开始演进导览</button>
           </div>
         </div>
         <div id="tour-body" class="tour-body ${tourActive ? "open" : ""}"></div>
@@ -1022,26 +1174,34 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
         </section>
 
         <div class="section-head">
-          <h2>时间线 · 关键事件</h2>
-          <span class="hint">点击查看变更文件、共变关系与 diff</span>
+          <h2>时间线 · 关键演进事件</h2>
+          <span class="hint">已聚类提炼 · 非原始提交列表 · 点开看说明与关联 commit</span>
         </div>
         <div class="timeline">
           ${events
             .map((ev) => {
               const major = (ev.importance || 0) >= MAJOR;
               const prn = (ev.linked_pr_ids || []).length;
-              const pathN = (ev.paths || []).length;
+              const nC = ev.commit_count || (ev.shas || []).length || 1;
+              const mods = (ev.modules || []).slice(0, 3);
               return `<div class="tl-item${major ? " major" : ""}">
               <div class="tl-card" data-kind="event" data-id="${esc(ev.id)}">
                 <div class="tl-meta">
                   <span class="badge date">${shortDate(ev.authored_at)}</span>
-                  <span class="badge type">${esc(ev.event_type)}</span>
+                  <span class="badge type">${esc(TYPE_LABEL[ev.event_type] || ev.event_type)}</span>
                   ${major ? '<span class="badge major">重点</span>' : ""}
+                  <span class="badge src">${nC} 提交</span>
                   ${prn ? `<span class="badge src">${prn} PR</span>` : ""}
-                  ${pathN ? `<span class="badge src">${pathN} 文件</span>` : ""}
                 </div>
                 <div class="tl-title">${esc(ev.title)}</div>
                 <div class="tl-summary">${esc(eventSummary(ev))}</div>
+                ${
+                  mods.length
+                    ? `<div class="tl-mods">${mods
+                        .map((m) => `<span class="chip">${esc(m.module)}</span>`)
+                        .join("")}</div>`
+                    : ""
+                }
               </div>
             </div>`;
             })
@@ -1261,27 +1421,25 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
         });
       });
       document.getElementById("tour-start")?.addEventListener("click", () => {
+        const start = () => {
+          tourStep = 0;
+          applyTourStep();
+        };
         if (!tour.length) {
           void fetch("/api/tour")
             .then((r) => r.json())
             .then((d) => {
-              tour = d.steps || [];
-              tourStep = 0;
-              applyTourStep();
+              tour = (d.steps || []) as TourStep[];
+              start();
+            })
+            .catch(() => {
+              /* offline */
             });
         } else {
-          tourStep = 0;
-          applyTourStep();
+          start();
         }
       });
-      document.getElementById("tour-prev")?.addEventListener("click", () => {
-        tourStep = Math.max(0, tourStep - 1);
-        applyTourStep();
-      });
-      document.getElementById("tour-next")?.addEventListener("click", () => {
-        tourStep = Math.min(Math.max(tour.length - 1, 0), tourStep + 1);
-        applyTourStep();
-      });
+      if (tourActive) paintTourChrome();
       const runSearch = () => {
         const input = document.getElementById(
           "ws-search"

@@ -21,7 +21,7 @@ from repo_chronicle.analyze.epochs import CommitLite, segment_epochs
 from repo_chronicle.analyze.events import CommitForEvent, detect_events
 from repo_chronicle.store.db import Store
 
-ANALYSIS_VERSION = "1"
+ANALYSIS_VERSION = "2"
 
 
 def _git_tags_with_dates(repo: Path) -> list[tuple[str, int]]:
@@ -110,6 +110,17 @@ def run_analysis(repo_path: Path, store: Store, config: dict[str, Any]) -> dict[
     events = detect_events(
         event_commits, epoch_tuples, min_event_files=min_event_files
     )
+
+    # Epoch display titles from aggregated event themes (facts, not LLM)
+    from repo_chronicle.analyze.summarize import synthesize_epoch_title
+
+    for ep in epochs:
+        in_ep = [e for e in events if e.epoch_id == ep.id]
+        paths: list[str] = []
+        for e in sorted(in_ep, key=lambda x: -x.importance)[:12]:
+            paths.extend(e.paths[:30])
+        titles = [e.title for e in sorted(in_ep, key=lambda x: -x.importance)[:5]]
+        ep.title = synthesize_epoch_title(titles, paths, ep.rank)
 
     # Decisions
     srcs = [

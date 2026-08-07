@@ -27,6 +27,17 @@ export type Bundle = {
       paths: string[];
       importance: number;
       linked_pr_ids?: string[];
+      shas?: string[];
+      commit_count?: number;
+      summary?: string;
+      modules?: Array<{ module: string; layer?: string; layer_name?: string }>;
+      commits?: Array<{
+        sha: string;
+        summary: string;
+        authored_at?: string;
+        author?: string;
+      }>;
+      date_range?: string[];
     }>;
     decisions: Array<{
       id: string;
