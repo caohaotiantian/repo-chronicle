@@ -296,3 +296,434 @@ class Store:
             platforms=platforms,
             narrative=narr,
         )
+
+    # --- analysis + query helpers (P2) ---
+
+    def clear_analysis_tables(self) -> None:
+        self._conn.executescript(
+            """
+            DELETE FROM graph_edges;
+            DELETE FROM evidence;
+            DELETE FROM decision_paths;
+            DELETE FROM decisions;
+            DELETE FROM events;
+            DELETE FROM epochs;
+            """
+        )
+        self._conn.commit()
+
+    def list_commits_full(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT sha, author_name, author_email, authored_at, summary, body,
+                   parents_json, is_merge
+            FROM commits ORDER BY authored_at ASC, sha ASC
+            """
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            files = self._conn.execute(
+                "SELECT path, change_type FROM commit_files WHERE sha=?",
+                (r["sha"],),
+            ).fetchall()
+            trailers = self._conn.execute(
+                "SELECT key, value FROM trailers WHERE sha=?",
+                (r["sha"],),
+            ).fetchall()
+            out.append(
+                {
+                    "sha": r["sha"],
+                    "authored_at": int(r["authored_at"]),
+                    "summary": r["summary"],
+                    "body": r["body"] or "",
+                    "is_merge": int(r["is_merge"]),
+                    "paths": [f["path"] for f in files],
+                    "change_types": [f["change_type"] for f in files],
+                    "trailers": [(t["key"], t["value"]) for t in trailers],
+                }
+            )
+        return out
+
+    def pr_links_by_sha(self) -> dict[str, list[str]]:
+        rows = self._conn.execute(
+            "SELECT sha, pr_id FROM pr_commit_links"
+        ).fetchall()
+        out: dict[str, list[str]] = {}
+        for r in rows:
+            out.setdefault(r["sha"], []).append(r["pr_id"])
+        return out
+
+    def list_pull_requests_raw(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT id, number, title, body FROM pull_requests"
+        ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "number": int(r["number"]),
+                "title": r["title"],
+                "body": r["body"] or "",
+            }
+            for r in rows
+        ]
+
+    def hot_paths(self, limit: int = 80) -> list[str]:
+        rows = self._conn.execute(
+            """
+            SELECT path, COUNT(*) AS n FROM commit_files
+            GROUP BY path ORDER BY n DESC LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [r["path"] for r in rows]
+
+    def replace_analysis(self, epochs, events, decisions) -> None:
+        """Persist epoch/event/decision drafts (duck-typed)."""
+        self._conn.execute("BEGIN")
+        try:
+            self._conn.execute("DELETE FROM graph_edges")
+            self._conn.execute("DELETE FROM evidence")
+            self._conn.execute("DELETE FROM decision_paths")
+            self._conn.execute("DELETE FROM decisions")
+            self._conn.execute("DELETE FROM events")
+            self._conn.execute("DELETE FROM epochs")
+
+            for e in epochs:
+                self._conn.execute(
+                    """
+                    INSERT INTO epochs(id, title, start_at, end_at, summary_facts_json, rank)
+                    VALUES(?,?,?,?,?,?)
+                    """,
+                    (
+                        e.id,
+                        e.title,
+                        e.start_at,
+                        e.end_at,
+                        "{}",
+                        e.rank,
+                    ),
+                )
+
+            for ev in events:
+                self._conn.execute(
+                    """
+                    INSERT INTO events(
+                      id, epoch_id, title, event_type, primary_sha, shas_json,
+                      paths_json, linked_pr_ids_json, importance, authored_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        ev.id,
+                        ev.epoch_id,
+                        ev.title,
+                        ev.event_type,
+                        ev.primary_sha,
+                        json.dumps(ev.shas),
+                        json.dumps(ev.paths),
+                        json.dumps(ev.linked_pr_ids),
+                        float(ev.importance),
+                        ev.authored_at,
+                    ),
+                )
+                if ev.epoch_id:
+                    self._conn.execute(
+                        """
+                        INSERT INTO graph_edges(id, src_type, src_id, dst_type, dst_id, rel)
+                        VALUES(?,?,?,?,?,?)
+                        """,
+                        (
+                            f"edge-in_epoch-{ev.id}",
+                            "event",
+                            ev.id,
+                            "epoch",
+                            ev.epoch_id,
+                            "in_epoch",
+                        ),
+                    )
+                for pr in ev.linked_pr_ids:
+                    self._conn.execute(
+                        """
+                        INSERT INTO graph_edges(id, src_type, src_id, dst_type, dst_id, rel)
+                        VALUES(?,?,?,?,?,?)
+                        """,
+                        (
+                            f"edge-pr-{ev.id}-{pr}",
+                            "event",
+                            ev.id,
+                            "pr",
+                            pr,
+                            "linked_pr",
+                        ),
+                    )
+
+            for d in decisions:
+                self._conn.execute(
+                    """
+                    INSERT INTO decisions(
+                      id, title, context, decision, consequences, alternatives_json,
+                      status, confidence, source_type, created_at_commit, stale
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,0)
+                    """,
+                    (
+                        d.id,
+                        d.title,
+                        d.context,
+                        d.decision,
+                        d.consequences,
+                        json.dumps(d.alternatives),
+                        d.status,
+                        float(d.confidence),
+                        d.source_type,
+                        d.created_at_commit,
+                    ),
+                )
+                for i, evd in enumerate(d.evidence):
+                    eid = f"{d.id}-ev-{i}"
+                    self._conn.execute(
+                        """
+                        INSERT INTO evidence(id, decision_id, kind, ref, quote)
+                        VALUES(?,?,?,?,?)
+                        """,
+                        (eid, d.id, evd.kind, evd.ref, evd.quote),
+                    )
+                    self._conn.execute(
+                        """
+                        INSERT INTO graph_edges(id, src_type, src_id, dst_type, dst_id, rel)
+                        VALUES(?,?,?,?,?,?)
+                        """,
+                        (
+                            f"edge-evd-{eid}",
+                            "evidence",
+                            eid,
+                            "decision",
+                            d.id,
+                            "evidence_of",
+                        ),
+                    )
+                for p in d.paths:
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO decision_paths(decision_id, path) VALUES(?,?)",
+                        (d.id, p),
+                    )
+                    self._conn.execute(
+                        """
+                        INSERT INTO graph_edges(id, src_type, src_id, dst_type, dst_id, rel)
+                        VALUES(?,?,?,?,?,?)
+                        """,
+                        (
+                            f"edge-gov-{d.id}-{hash(p) & 0xFFFFFFFF:x}",
+                            "decision",
+                            d.id,
+                            "path",
+                            p,
+                            "governs",
+                        ),
+                    )
+
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+
+    def query_timeline(
+        self,
+        *,
+        since: str | None = None,
+        until: str | None = None,
+        path: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        rows = self._conn.execute(
+            """
+            SELECT id, epoch_id, title, event_type, primary_sha, paths_json,
+                   linked_pr_ids_json, importance, authored_at
+            FROM events ORDER BY authored_at ASC
+            """
+        ).fetchall()
+        events: list[dict[str, Any]] = []
+        for r in rows:
+            ts = r["authored_at"] or 0
+            iso = datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            if since and iso < since:
+                continue
+            if until and iso > until:
+                continue
+            paths = json.loads(r["paths_json"] or "[]")
+            if path and not any(
+                p == path or p.startswith(path.rstrip("/") + "/") for p in paths
+            ):
+                continue
+            events.append(
+                {
+                    "id": r["id"],
+                    "epoch_id": r["epoch_id"],
+                    "title": r["title"],
+                    "event_type": r["event_type"],
+                    "primary_sha": r["primary_sha"],
+                    "authored_at": iso,
+                    "paths": paths,
+                    "linked_pr_ids": json.loads(r["linked_pr_ids_json"] or "[]"),
+                    "importance": float(r["importance"] or 0),
+                }
+            )
+            if len(events) >= limit:
+                break
+        return {"events": events, "total": len(events)}
+
+    def query_why(
+        self,
+        *,
+        path: str | None = None,
+        q: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        rows = self._conn.execute(
+            """
+            SELECT id, title, context, decision, consequences, alternatives_json,
+                   status, confidence, source_type, created_at_commit
+            FROM decisions
+            """
+        ).fetchall()
+        decisions: list[dict[str, Any]] = []
+        q_l = (q or "").lower()
+        for r in rows:
+            d_paths = [
+                x["path"]
+                for x in self._conn.execute(
+                    "SELECT path FROM decision_paths WHERE decision_id=?",
+                    (r["id"],),
+                ).fetchall()
+            ]
+            if path and not any(
+                p == path or p.startswith(path.rstrip("/") + "/") or path in p
+                for p in d_paths
+            ):
+                # also allow path match in context/title
+                blob = f"{r['title']} {r['context']} {r['decision']}"
+                if path not in blob:
+                    continue
+            if q_l:
+                blob = f"{r['title']} {r['context']} {r['decision']}".lower()
+                if q_l not in blob:
+                    continue
+            evidence = [
+                {
+                    "kind": e["kind"],
+                    "ref": e["ref"],
+                    "quote": e["quote"],
+                }
+                for e in self._conn.execute(
+                    "SELECT kind, ref, quote FROM evidence WHERE decision_id=?",
+                    (r["id"],),
+                ).fetchall()
+            ]
+            decisions.append(
+                {
+                    "id": r["id"],
+                    "title": r["title"],
+                    "context": r["context"],
+                    "decision": r["decision"],
+                    "consequences": r["consequences"],
+                    "alternatives_rejected": json.loads(
+                        r["alternatives_json"] or "[]"
+                    ),
+                    "status": r["status"],
+                    "confidence": float(r["confidence"]),
+                    "source_type": r["source_type"],
+                    "paths": d_paths,
+                    "evidence": evidence,
+                }
+            )
+        decisions.sort(key=lambda d: (-d["confidence"], d["id"]))
+        decisions = decisions[:limit]
+        return {
+            "query": {"path": path, "q": q},
+            "decisions": decisions,
+            "total": len(decisions),
+        }
+
+    def query_history(self, path: str, *, limit: int = 100) -> dict[str, Any]:
+        rows = self._conn.execute(
+            """
+            SELECT cf.sha, cf.change_type, cf.additions, cf.deletions,
+                   c.authored_at, c.author_name, c.summary
+            FROM commit_files cf
+            JOIN commits c ON c.sha = cf.sha
+            WHERE cf.path = ? OR cf.path LIKE ?
+            ORDER BY c.authored_at DESC
+            LIMIT ?
+            """,
+            (path, path.rstrip("/") + "/%", limit),
+        ).fetchall()
+        changes = []
+        for r in rows:
+            iso = datetime.fromtimestamp(int(r["authored_at"]), tz=timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            changes.append(
+                {
+                    "sha": r["sha"],
+                    "authored_at": iso,
+                    "author": r["author_name"],
+                    "summary": r["summary"],
+                    "change_type": r["change_type"],
+                    "additions": int(r["additions"]),
+                    "deletions": int(r["deletions"]),
+                }
+            )
+        return {"path": path, "changes": changes, "total": len(changes)}
+
+    def query_search(self, text: str, *, limit: int = 30) -> dict[str, Any]:
+        q = f"%{text}%"
+        hits: list[dict[str, Any]] = []
+        for r in self._conn.execute(
+            """
+            SELECT sha, summary FROM commits
+            WHERE summary LIKE ? OR body LIKE ? LIMIT ?
+            """,
+            (q, q, limit),
+        ).fetchall():
+            hits.append(
+                {
+                    "kind": "commit",
+                    "id": r["sha"],
+                    "title": r["summary"],
+                    "score": 1.0,
+                    "snippet": r["summary"][:200],
+                }
+            )
+        for r in self._conn.execute(
+            """
+            SELECT id, title, decision FROM decisions
+            WHERE title LIKE ? OR decision LIKE ? OR context LIKE ? LIMIT ?
+            """,
+            (q, q, q, limit),
+        ).fetchall():
+            hits.append(
+                {
+                    "kind": "decision",
+                    "id": r["id"],
+                    "title": r["title"],
+                    "score": 1.0,
+                    "snippet": (r["decision"] or "")[:200],
+                }
+            )
+        for r in self._conn.execute(
+            """
+            SELECT id, title FROM events WHERE title LIKE ? LIMIT ?
+            """,
+            (q, limit),
+        ).fetchall():
+            hits.append(
+                {
+                    "kind": "event",
+                    "id": r["id"],
+                    "title": r["title"],
+                    "score": 1.0,
+                    "snippet": r["title"][:200],
+                }
+            )
+        hits = hits[:limit]
+        return {"text": text, "hits": hits, "total": len(hits)}

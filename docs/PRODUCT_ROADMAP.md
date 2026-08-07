@@ -25,7 +25,7 @@
 |------|------|------|----------|----------|------|
 | P0 | 地基：模型 + Git + Store + CLI | `done` | 2026-08-07 | 2026-08-07 | `pytest tests/p0` 5 passed; accept_cli_fixture OK |
 | P1 | 平台：GitHub + GitCode Canonical | `done` | 2026-08-07 | 2026-08-07 | `pytest tests/p1` 6 passed (mock); 随 init/update 同步 |
-| P2 | 分析：Epoch/Event/Decision/Lore 读 | `todo` | 下一步 | — | `uv run pytest tests/p2 -q` |
+| P2 | 分析：Epoch/Event/Decision/Lore 读 | `done` | 2026-08-07 | 2026-08-07 | pytest 全量 17 passed；jiuwenswarm 200 commits init ~0.7s |
 | P3 | 叙事：模板槽位 + 默认 LLM | `todo` | — | — | `uv run pytest tests/p3 -q` |
 | P4 | 导出：报告数据 bundle + 动画帧清单 | `todo` | — | — | `uv run pytest tests/p4 -q` |
 | P5 | 交互报告 UI | `todo` | — | — | `pnpm -C report build` |
@@ -76,12 +76,12 @@
 
 | ID | 任务 | 状态 |
 |----|------|------|
-| P2-1 | Epoch 分割启发式 | `todo` |
-| P2-2 | Event 检测 | `todo` |
-| P2-3 | 决策挖掘（ADR/trailer/commit/PR） | `todo` |
-| P2-4 | Evidence 绑定与 status | `todo` |
-| P2-5 | Lore trailer 解析完整词汇 | `todo` |
-| P2-6 | query：timeline / why / history / search | `todo` |
+| P2-1 | Epoch 分割启发式 | `done` |
+| P2-2 | Event 检测 | `done` |
+| P2-3 | 决策挖掘（ADR/trailer/commit/PR） | `done` |
+| P2-4 | Evidence 绑定与 status | `done` |
+| P2-5 | Lore trailer 解析完整词汇 | `done` |
+| P2-6 | query：timeline / why / history / search | `done` |
 
 **Accept**：`uv run pytest tests/p2 -q`。
 

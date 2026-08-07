@@ -20,6 +20,7 @@ from repo_chronicle.git.extractor import (
     rev_parse_head,
 )
 from repo_chronicle.models import IndexResult
+from repo_chronicle.analyze.pipeline import run_analysis
 from repo_chronicle.platforms.sync import sync_platforms
 from repo_chronicle.store.db import Store
 
@@ -48,6 +49,10 @@ def init_repo(
                 repo_path, store, cfg, require=require_platforms
             )
             warnings.extend(pw)
+            try:
+                run_analysis(repo_path, store, cfg)
+            except Exception as e:  # noqa: BLE001
+                warnings.append(f"analysis_error:{e}")
             duration = int((time.perf_counter() - t0) * 1000)
             return IndexResult(
                 action=action,
@@ -82,12 +87,14 @@ def update_repo(
         try:
             head = rev_parse_head(repo_path)
             commits_n = 0
+            need_analysis = False
             if since and not is_ancestor(repo_path, since, "HEAD"):
                 # history rewrite — full replace
                 stats = extract_commits(repo_path)
                 commits_n = store.replace_all_commits(stats.commits, stats.head)
                 head = stats.head
                 warnings.append("history_rewritten_full_reindex")
+                need_analysis = True
             elif since and head == since:
                 pass
             else:
@@ -96,12 +103,18 @@ def update_repo(
                 store.set_meta("head_sha", stats.head)
                 store.set_meta("last_full_index_at", _now_iso())
                 head = stats.head
+                need_analysis = commits_n > 0
 
             cfg = load_config(repo_path)
             prs_n, issues_n, pw = sync_platforms(
                 repo_path, store, cfg, require=require_platforms
             )
             warnings.extend(pw)
+            if need_analysis or prs_n or issues_n or store.get_meta("analysis_version") is None:
+                try:
+                    run_analysis(repo_path, store, cfg)
+                except Exception as e:  # noqa: BLE001
+                    warnings.append(f"analysis_error:{e}")
             if commits_n == 0 and not prs_n and not issues_n:
                 warnings.append("already_up_to_date")
             duration = int((time.perf_counter() - t0) * 1000)

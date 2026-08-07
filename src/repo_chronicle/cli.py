@@ -11,6 +11,7 @@ from repo_chronicle import __version__
 from repo_chronicle.git.extractor import GitError
 from repo_chronicle.json_out import emit_error, emit_success
 from repo_chronicle.pipeline import init_repo, overview, update_repo
+from repo_chronicle import query_api
 
 app = typer.Typer(
     name="repo-chronicle",
@@ -44,7 +45,7 @@ def init_cmd(
     path: Optional[Path] = typer.Option(None, "--path", help="Repository root"),
     json_out: bool = typer.Option(True, "--json/--text"),
 ) -> None:
-    """Initialize index (full git extract)."""
+    """Initialize index (full git extract + analysis)."""
     repo = _repo(path)
     try:
         result = init_repo(repo)
@@ -82,7 +83,7 @@ def rebuild_cmd(
     path: Optional[Path] = typer.Option(None, "--path"),
     json_out: bool = typer.Option(True, "--json/--text"),
 ) -> None:
-    """Rebuild git tables from scratch."""
+    """Rebuild git tables and analysis from scratch."""
     repo = _repo(path)
     try:
         result = init_repo(repo, rebuild=True)
@@ -101,7 +102,7 @@ def query_overview(
     path: Optional[Path] = typer.Option(None, "--path"),
     json_out: bool = typer.Option(True, "--json/--text"),
 ) -> None:
-    """Repository chronicle overview (P0: metrics + empty epochs/decisions)."""
+    """Repository chronicle overview."""
     repo = _repo(path)
     try:
         data = overview(repo)
@@ -121,29 +122,97 @@ def query_overview(
         )
 
 
-# Placeholders so --help documents full surface early
 @query_app.command("timeline")
-def query_timeline() -> None:
-    """Timeline events (available after P2)."""
-    emit_error("query.timeline", "internal", "not implemented until P2", exit_code=2)
+def query_timeline(
+    path: Optional[Path] = typer.Option(None, "--path", help="Repository root"),
+    since: Optional[str] = typer.Option(None, "--since"),
+    until: Optional[str] = typer.Option(None, "--until"),
+    file_path: Optional[str] = typer.Option(None, "--file", help="Filter by path prefix"),
+    limit: int = typer.Option(100, "--limit"),
+    json_out: bool = typer.Option(True, "--json/--text"),
+) -> None:
+    """Timeline events."""
+    repo = _repo(path)
+    try:
+        data = query_api.query_timeline(
+            repo, since=since, until=until, path=file_path, limit=limit
+        )
+    except FileNotFoundError as e:
+        if json_out:
+            emit_error("query.timeline", "not_initialized", str(e))
+        raise typer.Exit(1) from e
+    if json_out:
+        emit_success("query.timeline", data)
+    else:
+        for ev in data["events"]:
+            typer.echo(f"{ev['authored_at']} {ev['id']} {ev['title']}")
 
 
 @query_app.command("why")
-def query_why() -> None:
-    """Decision / rationale query (available after P2)."""
-    emit_error("query.why", "internal", "not implemented until P2", exit_code=2)
+def query_why(
+    path: Optional[Path] = typer.Option(None, "--path", help="Repository root"),
+    file_path: Optional[str] = typer.Option(None, "--file", help="Path filter"),
+    q: Optional[str] = typer.Option(None, "--q", help="Keyword query"),
+    limit: int = typer.Option(20, "--limit"),
+    json_out: bool = typer.Option(True, "--json/--text"),
+) -> None:
+    """Decision / rationale query."""
+    repo = _repo(path)
+    try:
+        data = query_api.query_why(repo, path=file_path, q=q, limit=limit)
+    except FileNotFoundError as e:
+        if json_out:
+            emit_error("query.why", "not_initialized", str(e))
+        raise typer.Exit(1) from e
+    if json_out:
+        emit_success("query.why", data)
+    else:
+        for d in data["decisions"]:
+            typer.echo(f"{d['status']} {d['confidence']:.2f} {d['title']}")
 
 
 @query_app.command("history")
-def query_history() -> None:
-    """Path history (available after P2)."""
-    emit_error("query.history", "internal", "not implemented until P2", exit_code=2)
+def query_history(
+    file_path: str = typer.Option(..., "--file", help="File or directory path"),
+    path: Optional[Path] = typer.Option(None, "--path", help="Repository root"),
+    limit: int = typer.Option(100, "--limit"),
+    json_out: bool = typer.Option(True, "--json/--text"),
+) -> None:
+    """Path history."""
+    repo = _repo(path)
+    try:
+        data = query_api.query_history(repo, file_path, limit=limit)
+    except FileNotFoundError as e:
+        if json_out:
+            emit_error("query.history", "not_initialized", str(e))
+        raise typer.Exit(1) from e
+    if json_out:
+        emit_success("query.history", data)
+    else:
+        for c in data["changes"]:
+            typer.echo(f"{c['authored_at']} {c['sha'][:8]} {c['summary']}")
 
 
 @query_app.command("search")
-def query_search() -> None:
-    """Search (available after P2)."""
-    emit_error("query.search", "internal", "not implemented until P2", exit_code=2)
+def query_search(
+    text: str = typer.Option(..., "--text"),
+    path: Optional[Path] = typer.Option(None, "--path"),
+    limit: int = typer.Option(30, "--limit"),
+    json_out: bool = typer.Option(True, "--json/--text"),
+) -> None:
+    """Keyword search across commits, decisions, events."""
+    repo = _repo(path)
+    try:
+        data = query_api.query_search(repo, text, limit=limit)
+    except FileNotFoundError as e:
+        if json_out:
+            emit_error("query.search", "not_initialized", str(e))
+        raise typer.Exit(1) from e
+    if json_out:
+        emit_success("query.search", data)
+    else:
+        for h in data["hits"]:
+            typer.echo(f"{h['kind']} {h['id']}: {h['title']}")
 
 
 if __name__ == "__main__":

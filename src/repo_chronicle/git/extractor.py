@@ -33,7 +33,8 @@ class GitError(RuntimeError):
 def _run_git(repo: Path, *args: str) -> str:
     try:
         proc = subprocess.run(
-            ["git", "-C", str(repo), *args],
+            # core.quotepath=false keeps UTF-8 paths unquoted (no C-style escapes)
+            ["git", "-C", str(repo), "-c", "core.quotepath=false", *args],
             check=False,
             capture_output=True,
             text=True,
