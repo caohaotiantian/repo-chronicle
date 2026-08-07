@@ -29,6 +29,14 @@ Success:
 
 Failure: `ok: false` + `error.code` / `error.message`, non-zero exit.
 
+## LLM Key policy (Agent hosts)
+
+- **Query tools do not call an external LLM.** No Key required.
+- **Host agent already provides reasoning.** Prefer: CLI → JSON facts/evidence → host agent prose.
+- **Optional external LLM** only for offline `init`/`export` narrative slots, via `.env`:
+  - `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`
+- Existing process env wins over `.env` (no overwrite).
+
 ## Optional human report
 
 ```bash

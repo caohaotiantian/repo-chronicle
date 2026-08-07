@@ -12,6 +12,7 @@ from repo_chronicle.config import (
     load_config,
     write_default_config,
 )
+from repo_chronicle.envload import load_project_env
 from repo_chronicle.git.extractor import (
     GitError,
     assert_git_repo,
@@ -36,6 +37,7 @@ def init_repo(
     repo_path: Path, *, rebuild: bool = False, require_platforms: bool = False
 ) -> IndexResult:
     repo_path = repo_path.resolve()
+    load_project_env(repo_path)
     t0 = time.perf_counter()
     assert_git_repo(repo_path)
     ensure_chronicle_dir(repo_path)

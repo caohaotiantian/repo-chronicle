@@ -29,6 +29,28 @@ metadata:
 2. Index present — if missing run `repo-chronicle init --path <repo>`
 3. Prefer `--json` for machine-readable output
 
+## Do you need a separate LLM Key?
+
+**Usually no**, when this skill is used **inside a host agent** (Claude Code / Cursor / Codex / Grok…):
+
+| 能力 | 是否需要独立 LLM Key |
+|------|----------------------|
+| `query overview/timeline/why/history/search` | **不需要** — 本地 Git/SQLite，宿主 Agent 自己读 JSON 并解释 |
+| `init` / `update` 建索引与决策挖掘 | **不需要** — 规则/启发式为主 |
+| 报告里的「优美叙事」 | **推荐由宿主 Agent 写** — 用 query 返回的 `facts` 生成，无需再配 Key |
+| CLI 离线 `export` 自带 LLM 叙事块 | 需要 `.env`/`OPENAI_*`（可选） |
+
+推荐 Agent 工作流（**无外部 LLM Key**）：
+
+```bash
+repo-chronicle init --path . --json          # 可带规则叙事；也可忽略 narrative
+repo-chronicle query overview --json
+repo-chronicle query why --file <path> --json
+# 然后由宿主 Agent 基于 data.facts / decisions / evidence 写给人看的说明
+```
+
+若项目根目录有 `.env`（`OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL`），`init`/`export` 会自动用于**可选**的槽位叙事；**已存在的环境变量不会被 .env 覆盖**。
+
 ## Core tools (CLI)
 
 ```bash
@@ -51,6 +73,7 @@ repo-chronicle serve --path . --port 8787
 - Always cite evidence SHAs / PR ids from tool output
 - If index is stale vs HEAD, run `repo-chronicle update` first
 - Facts and narrative are separate: never present narrative as verified fact
+- When answering humans, prefer host-agent prose grounded in tool `facts` + `evidence`
 
 ## Integration
 

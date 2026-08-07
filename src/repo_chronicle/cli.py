@@ -8,6 +8,7 @@ from typing import Optional
 import typer
 
 from repo_chronicle import __version__
+from repo_chronicle.envload import load_project_env
 from repo_chronicle.git.extractor import GitError
 from repo_chronicle.json_out import emit_error, emit_success
 from repo_chronicle.export.bundle import export_report
@@ -33,6 +34,8 @@ def _repo(path: Optional[Path]) -> Path:
 @app.callback()
 def main_callback() -> None:
     """repo-chronicle — facts, narrative, report, agent tools."""
+    # Load .env from cwd / target repo / project root (does not override existing env)
+    load_project_env(Path.cwd())
 
 
 @app.command("version")

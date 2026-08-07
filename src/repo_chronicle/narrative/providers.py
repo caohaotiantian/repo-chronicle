@@ -35,9 +35,25 @@ class OpenAICompatibleProvider:
         api_key: str | None = None,
         api_key_env: str = "REPO_CHRONICLE_LLM_API_KEY",
     ) -> None:
-        self.base_url = (base_url or os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
-        self.model = model or os.environ.get("REPO_CHRONICLE_LLM_MODEL") or "gpt-4o-mini"
-        self.api_key = api_key or os.environ.get(api_key_env) or os.environ.get("OPENAI_API_KEY")
+        # Align with common agent/.env conventions:
+        # OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL
+        self.base_url = (
+            base_url
+            or os.environ.get("OPENAI_BASE_URL")
+            or "https://api.openai.com/v1"
+        ).rstrip("/")
+        self.model = (
+            model
+            or os.environ.get("REPO_CHRONICLE_LLM_MODEL")
+            or os.environ.get("OPENAI_MODEL")
+            or "gpt-4o-mini"
+        )
+        self.api_key = (
+            api_key
+            or os.environ.get(api_key_env)
+            or os.environ.get("OPENAI_API_KEY")
+            or os.environ.get("ANTHROPIC_AUTH_TOKEN")  # some gateways reuse token
+        )
 
     def generate(self, slot: str, facts_pack: dict[str, Any], *, locale: str) -> str:
         if not self.api_key:
@@ -54,7 +70,8 @@ class OpenAICompatibleProvider:
             f"Facts pack (JSON):\n{json.dumps(facts_pack, ensure_ascii=False)[:12000]}\n"
             "Write the narrative for this slot only."
         )
-        with httpx.Client(timeout=60.0) as client:
+        timeout = float(os.environ.get("REPO_CHRONICLE_LLM_TIMEOUT", "30"))
+        with httpx.Client(timeout=timeout) as client:
             resp = client.post(
                 f"{self.base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {self.api_key}"},
@@ -103,8 +120,16 @@ def build_provider(config: dict[str, Any]) -> NarrativeProvider:
     narr = config.get("narrative", {})
     if not narr.get("enabled", True):
         return RuleProvider()
+    # Host-agent / CI / tests: force local rule narratives (no external LLM)
+    if os.environ.get("REPO_CHRONICLE_FORCE_RULE_NARRATIVE", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return RuleProvider()
     name = (narr.get("provider") or "openai_compatible").lower()
-    if name in ("none", "rule", "rules"):
+    if name in ("none", "rule", "rules", "host", "agent"):
+        # host/agent = host LLM writes prose; CLI only emits facts/rules
         return RuleProvider()
     if name == "ollama":
         return OllamaProvider(

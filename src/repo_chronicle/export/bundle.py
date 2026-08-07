@@ -10,6 +10,7 @@ from typing import Any
 
 from repo_chronicle.animation.frames import build_animation
 from repo_chronicle.config import load_config
+from repo_chronicle.envload import load_project_env
 from repo_chronicle.narrative.composer import compose_narrative
 from repo_chronicle.store.db import Store
 
@@ -26,6 +27,7 @@ def export_report(
     skip_narrative: bool = False,
 ) -> dict[str, Any]:
     repo_path = repo_path.resolve()
+    load_project_env(repo_path)
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     anim_dir = out_dir / "animation"

@@ -37,11 +37,21 @@ enabled = false
 
 ### 叙事（默认开启）
 
+支持项目根 / 当前目录的 `.env`（**不覆盖**已在 shell 中 export 的变量）：
+
 | 环境变量 | 用途 |
 |----------|------|
-| `REPO_CHRONICLE_LLM_API_KEY` 或 `OPENAI_API_KEY` | OpenAI 兼容 API |
-| `OPENAI_BASE_URL` | 自定义 base URL |
-| `REPO_CHRONICLE_LLM_MODEL` | 模型名 |
+| `OPENAI_API_KEY` 或 `REPO_CHRONICLE_LLM_API_KEY` | OpenAI 兼容 API Key |
+| `OPENAI_BASE_URL` | 如 `http://host:8080/v1` |
+| `OPENAI_MODEL` 或 `REPO_CHRONICLE_LLM_MODEL` | 如 `GLM-5.1` |
+
+示例 `.env`：
+
+```env
+OPENAI_API_KEY=sk-...
+OPENAI_BASE_URL=http://127.0.0.1:8080/v1
+OPENAI_MODEL=GLM-5.1
+```
 
 无 Key 时自动使用规则模板叙事（facts 仍完整）。强制规则模式：
 
@@ -49,6 +59,19 @@ enabled = false
 [narrative]
 provider = "none"
 ```
+
+#### 在 Agent 里用 Skill 还要不要单独配 Key？
+
+**查询与决策检索：不需要。** Skill 调的是本地 CLI，宿主 Agent 自己就是 LLM。
+
+| 场景 | 是否要给 repo-chronicle 配 Key |
+|------|--------------------------------|
+| Agent 调 `query *` 回答「为什么/历史」 | 否 |
+| Agent 调 `init` 建索引 | 否（决策挖掘不依赖 LLM） |
+| 希望 `export` 报告里有 LLM 写的章节 | 是（`.env` 或环境变量） |
+| 希望 Agent 用人话总结历史 | 否 — 让宿主 Agent 读 `facts`/`evidence` 自己写 |
+
+因此：**Skill 场景下优先「CLI 出 facts，宿主 Agent 写叙事」**，不必为 chronicle 再配一套 Key；只有你要**脱离 Agent、纯 CLI 出带叙事的静态报告**时，才需要 `.env`。
 
 ### 大仓
 
