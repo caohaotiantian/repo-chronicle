@@ -11,6 +11,7 @@ from repo_chronicle import __version__
 from repo_chronicle.git.extractor import GitError
 from repo_chronicle.json_out import emit_error, emit_success
 from repo_chronicle.export.bundle import export_report
+from repo_chronicle.lore.assist import build_lore_message, write_commit
 from repo_chronicle.pipeline import init_repo, overview, update_repo
 from repo_chronicle import query_api
 from repo_chronicle.serve import serve_report
@@ -258,6 +259,47 @@ def serve_cmd(
         emit_error("serve", "not_initialized", str(e))
     except Exception as e:  # noqa: BLE001
         emit_error("serve", "internal", str(e))
+
+
+@app.command("commit")
+def commit_cmd(
+    path: Optional[Path] = typer.Option(None, "--path"),
+    assist: bool = typer.Option(True, "--assist/--no-assist"),
+    summary: Optional[str] = typer.Option(None, "--summary"),
+    body: Optional[str] = typer.Option(None, "--body"),
+    constraint: Optional[list[str]] = typer.Option(None, "--constraint"),
+    rejected: Optional[list[str]] = typer.Option(None, "--rejected"),
+    directive: Optional[list[str]] = typer.Option(None, "--directive"),
+    write: bool = typer.Option(
+        False, "--write", help="Actually create the git commit (default is dry-run)"
+    ),
+    json_out: bool = typer.Option(True, "--json/--text"),
+) -> None:
+    """Lore-assisted commit message (dry-run unless --write)."""
+    repo = _repo(path)
+    if not assist:
+        emit_error("commit", "invalid_args", "only --assist mode is implemented")
+    try:
+        data = build_lore_message(
+            repo,
+            summary=summary,
+            body=body,
+            constraints=constraint,
+            rejected=rejected,
+            directives=directive,
+        )
+        if write:
+            sha = write_commit(repo, data["message"])
+            data["dry_run"] = False
+            data["sha"] = sha
+    except Exception as e:  # noqa: BLE001
+        if json_out:
+            emit_error("commit", "git_error", str(e))
+        raise typer.Exit(1) from e
+    if json_out:
+        emit_success("commit.assist", data)
+    else:
+        typer.echo(data["message"])
 
 
 if __name__ == "__main__":

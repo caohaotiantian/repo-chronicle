@@ -111,8 +111,12 @@ def build_provider(config: dict[str, Any]) -> NarrativeProvider:
             base_url=narr.get("base_url"),
             model=narr.get("model"),
         )
-    return OpenAICompatibleProvider(
+    provider = OpenAICompatibleProvider(
         base_url=narr.get("base_url"),
         model=narr.get("model"),
         api_key_env=narr.get("api_key_env", "REPO_CHRONICLE_LLM_API_KEY"),
     )
+    # Default-on LLM, but silent rule mode when no key is configured
+    if not provider.api_key:
+        return RuleProvider()
+    return provider

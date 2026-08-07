@@ -136,6 +136,22 @@ def export_report(
         json.dumps(bundle, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     files_written.append(str(bundle_path.name))
+
+    # Attach built UI if available so `serve` can open interactive report
+    ui_dist = Path(__file__).resolve().parents[3] / "report" / "dist"
+    if (ui_dist / "index.html").is_file():
+        import shutil
+
+        for item in ui_dist.iterdir():
+            dest = out_dir / item.name
+            if item.is_dir():
+                if dest.exists():
+                    shutil.rmtree(dest)
+                shutil.copytree(item, dest)
+            else:
+                shutil.copy2(item, dest)
+            files_written.append(item.name)
+
     return {
         "out_dir": str(out_dir),
         "bundle": "chronicle.bundle.json",

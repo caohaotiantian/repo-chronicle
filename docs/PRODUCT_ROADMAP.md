@@ -28,9 +28,9 @@
 | P2 | 分析：Epoch/Event/Decision/Lore 读 | `done` | 2026-08-07 | 2026-08-07 | pytest 全量 17 passed；jiuwenswarm 200 commits init ~0.7s |
 | P3 | 叙事：模板槽位 + 默认 LLM | `done` | 2026-08-07 | 2026-08-07 | tests/p3；无 Key 时规则降级 |
 | P4 | 导出：报告数据 bundle + 动画帧清单 | `done` | 2026-08-07 | 2026-08-07 | tests/p4；export/serve CLI |
-| P5 | 交互报告 UI | `todo` | — | — | `pnpm -C report build` |
-| P6 | Gource 级 GSAP 动画 | `todo` | — | — | `pnpm -C report test` + 手动回放 |
-| P7 | Skill + Lore 写 + 集成文档 | `todo` | — | — | CLI e2e + skill 文件校验 |
+| P5 | 交互报告 UI | `done` | 2026-08-07 | 2026-08-07 | report build + 时间线/列表/图谱/浮窗 |
+| P6 | Gource 级 GSAP 动画 | `done` | 2026-08-07 | 2026-08-07 | GSAP timeline + seek Event |
+| P7 | Skill + Lore 写 + 集成文档 | `doing` | 2026-08-07 | — | Skill+INTEGRATION；commit assist 待补 |
 | P8 | 硬化与发布准备 | `todo` | — | — | 全量 gates |
 
 ---

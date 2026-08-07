@@ -13,8 +13,11 @@ htmlcov/
 
 # Node / report
 node_modules/
+report/node_modules/
 report/dist/
 report/.vite/
+report/tsconfig.tsbuildinfo
+
 
 # Product runtime
 .repo-chronicle/
