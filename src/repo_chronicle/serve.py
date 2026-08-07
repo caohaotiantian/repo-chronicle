@@ -1,4 +1,4 @@
-"""Report server: static UI + optional AI Q&A over chronicle facts."""
+"""Report server: static UI + AI Q&A + explore APIs (files/cochange/diff)."""
 
 from __future__ import annotations
 
@@ -8,18 +8,19 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
-from repo_chronicle.config import chronicle_dir
+from repo_chronicle.api_explore import decision_detail, event_detail, get_diff
+from repo_chronicle.config import chronicle_dir, db_path
 from repo_chronicle.envload import load_project_env
 from repo_chronicle.export.bundle import export_report
+from repo_chronicle.store.db import Store
 
 
 def _ensure_export(repo_path: Path, data_dir: Path) -> Path:
     data_dir.mkdir(parents=True, exist_ok=True)
     if not (data_dir / "chronicle.bundle.json").is_file():
         export_report(repo_path, data_dir)
-    # Attach built UI into data dir when available
     ui_dist = Path(__file__).resolve().parents[2] / "report" / "dist"
     if (ui_dist / "index.html").is_file():
         for item in ui_dist.iterdir():
@@ -73,9 +74,7 @@ def _retrieve(bundle: dict[str, Any], question: str, *, limit: int = 12) -> dict
                 d.get("context") or "",
                 d.get("source_type") or "",
                 " ".join(d.get("paths") or []),
-                " ".join(
-                    (ev.get("quote") or "") for ev in (d.get("evidence") or [])
-                ),
+                " ".join((ev.get("quote") or "") for ev in (d.get("evidence") or [])),
             ]
         )
         sc = score(blob) + float(d.get("confidence") or 0)
@@ -84,16 +83,17 @@ def _retrieve(bundle: dict[str, Any], question: str, *, limit: int = 12) -> dict
     decisions.sort(key=lambda x: -x[0])
     decisions = [d for _, d in decisions[:limit]]
 
-    narr = []
-    for b in (bundle.get("narrative") or {}).get("blocks") or []:
-        sc = score(b.get("text") or "")
-        if sc > 0:
-            narr.append(b)
-    narr = narr[:6]
+    prs = []
+    for p in facts.get("pull_requests") or []:
+        blob = f"{p.get('title','')} {p.get('body','')}"
+        sc = score(blob)
+        if sc > 0 or not tokens:
+            prs.append((sc, p))
+    prs.sort(key=lambda x: -x[0])
+    prs = [p for _, p in prs[:8]]
 
     return {
         "metrics": facts.get("metrics") or {},
-        "epochs": (facts.get("epochs") or [])[:8],
         "events": [
             {
                 "id": e.get("id"),
@@ -118,13 +118,14 @@ def _retrieve(bundle: dict[str, Any], question: str, *, limit: int = 12) -> dict
             }
             for d in decisions
         ],
-        "narrative_excerpts": [
+        "pull_requests": [
             {
-                "slot": b.get("slot"),
-                "ref_id": b.get("ref_id"),
-                "text": (b.get("text") or "")[:500],
+                "id": p.get("id"),
+                "number": p.get("number"),
+                "title": p.get("title"),
+                "url": p.get("url"),
             }
-            for b in narr
+            for p in prs
         ],
     }
 
@@ -140,21 +141,18 @@ def _ask_llm(question: str, context: dict[str, Any], *, locale: str = "zh-CN") -
         or os.environ.get("ANTHROPIC_AUTH_TOKEN")
     )
     if not api_key:
-        # Local extractive fallback
-        lines = ["基于本地编年索引的检索结果（未配置 LLM，规则摘要）：", ""]
+        lines = ["基于本地编年索引的检索结果（未配置 LLM）：", ""]
         for e in context.get("events") or []:
-            lines.append(f"- 事件：{e.get('title')}（{e.get('authored_at', '')[:10]}）")
+            lines.append(f"- 事件：{e.get('title')}（{str(e.get('authored_at') or '')[:10]}）")
         for d in context.get("decisions") or []:
             lines.append(
                 f"- 决策[{d.get('status')}]：{d.get('title')} — {(d.get('decision') or '')[:120]}"
             )
         if len(lines) == 2:
-            lines.append("未找到足够相关条目。可换个问法，例如「认证为什么这样设计」。")
+            lines.append("未找到足够相关条目。")
         return "\n".join(lines)
 
-    base = (os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip(
-        "/"
-    )
+    base = (os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
     model = (
         os.environ.get("OPENAI_MODEL")
         or os.environ.get("REPO_CHRONICLE_LLM_MODEL")
@@ -162,16 +160,14 @@ def _ask_llm(question: str, context: dict[str, Any], *, locale: str = "zh-CN") -
     )
     timeout = float(os.environ.get("REPO_CHRONICLE_LLM_TIMEOUT", "60"))
     system = (
-        "你是代码演进编年史助手。只根据给定 JSON 上下文回答用户问题。"
-        "引用具体事件/决策标题与 commit/证据；不要编造不存在的事实。"
-        "回答简洁、分层：先结论，再要点，必要时列证据。"
-        "使用 Markdown。"
+        "你是代码演进编年史助手。只根据给定 JSON 上下文回答。"
+        "引用事件/决策/PR；不要编造。使用 Markdown，先结论后要点。"
     )
     if locale.startswith("zh"):
         system += " 使用简体中文。"
     user = (
-        f"问题：{question}\n\n"
-        f"上下文 JSON：\n{json.dumps(context, ensure_ascii=False)[:14000]}"
+        f"问题：{question}\n\n上下文 JSON：\n"
+        f"{json.dumps(context, ensure_ascii=False)[:14000]}"
     )
     with httpx.Client(timeout=timeout) as client:
         resp = client.post(
@@ -205,11 +201,22 @@ def serve_report(
 
     bundle_path = data_dir / "chronicle.bundle.json"
     bundle_cache: dict[str, Any] = json.loads(bundle_path.read_text(encoding="utf-8"))
+    has_store = db_path(repo_path).is_file()
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, fmt: str, *args: Any) -> None:  # quieter
-            if args and str(args[0]).startswith('"POST /api'):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            if args and ("/api/" in str(args[0])):
                 super().log_message(fmt, *args)
+
+        def _json(self, code: int, obj: Any) -> None:
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(body)
 
         def _send(self, code: int, body: bytes, content_type: str) -> None:
             self.send_response(code)
@@ -229,18 +236,18 @@ def serve_report(
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             if parsed.path != "/api/ask":
-                self._send(404, b'{"error":"not found"}', "application/json")
+                self._json(404, {"error": "not found"})
                 return
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length) if length else b"{}"
             try:
                 payload = json.loads(raw.decode("utf-8"))
             except json.JSONDecodeError:
-                self._send(400, b'{"error":"invalid json"}', "application/json")
+                self._json(400, {"error": "invalid json"})
                 return
             question = (payload.get("question") or "").strip()
             if not question:
-                self._send(400, b'{"error":"question required"}', "application/json")
+                self._json(400, {"error": "question required"})
                 return
             try:
                 ctx = _retrieve(bundle_cache, question)
@@ -249,37 +256,75 @@ def serve_report(
                     ctx,
                     locale=(bundle_cache.get("meta") or {}).get("locale") or "zh-CN",
                 )
-                out = {
-                    "ok": True,
-                    "answer": answer,
-                    "sources": {
-                        "events": ctx.get("events") or [],
-                        "decisions": ctx.get("decisions") or [],
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "answer": answer,
+                        "sources": {
+                            "events": ctx.get("events") or [],
+                            "decisions": ctx.get("decisions") or [],
+                            "pull_requests": ctx.get("pull_requests") or [],
+                        },
                     },
-                }
-                body = json.dumps(out, ensure_ascii=False).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                )
             except Exception as e:  # noqa: BLE001
-                err = json.dumps(
-                    {"ok": False, "error": str(e)}, ensure_ascii=False
-                ).encode("utf-8")
-                self._send(500, err, "application/json; charset=utf-8")
+                self._json(500, {"ok": False, "error": str(e)})
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path
+            qs = parse_qs(parsed.query)
+
             if path == "/api/health":
-                body = json.dumps({"ok": True, "bundle": True}).encode()
-                self._send(200, body, "application/json")
+                self._json(200, {"ok": True, "store": has_store, "repo": str(repo_path)})
                 return
+
+            if path.startswith("/api/event/") and path.endswith("/explore"):
+                event_id = unquote(path[len("/api/event/") : -len("/explore")])
+                if not has_store:
+                    self._json(503, {"error": "index store missing; run init"})
+                    return
+                try:
+                    with Store(repo_path, create=False) as store:
+                        data = event_detail(store, repo_path, event_id)
+                    self._json(200, {"ok": True, **data})
+                except KeyError as e:
+                    self._json(404, {"error": str(e)})
+                except Exception as e:  # noqa: BLE001
+                    self._json(500, {"error": str(e)})
+                return
+
+            if path.startswith("/api/decision/") and path.endswith("/explore"):
+                decision_id = unquote(path[len("/api/decision/") : -len("/explore")])
+                if not has_store:
+                    self._json(503, {"error": "index store missing; run init"})
+                    return
+                try:
+                    with Store(repo_path, create=False) as store:
+                        data = decision_detail(store, repo_path, decision_id)
+                    self._json(200, {"ok": True, **data})
+                except KeyError as e:
+                    self._json(404, {"error": str(e)})
+                except Exception as e:  # noqa: BLE001
+                    self._json(500, {"error": str(e)})
+                return
+
+            if path == "/api/diff":
+                sha = (qs.get("sha") or [""])[0]
+                fpath = (qs.get("path") or [""])[0]
+                if not sha or not fpath:
+                    self._json(400, {"error": "sha and path required"})
+                    return
+                try:
+                    data = get_diff(repo_path, sha, fpath)
+                    self._json(200, {"ok": True, **data})
+                except Exception as e:  # noqa: BLE001
+                    self._json(500, {"error": str(e)})
+                return
+
             # static
             rel = path.lstrip("/") or "index.html"
-            # prevent path traversal
             target = (data_dir / rel).resolve()
             if not str(target).startswith(str(data_dir.resolve())):
                 self._send(403, b"forbidden", "text/plain")
@@ -306,8 +351,9 @@ def serve_report(
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{port}/"
     print(f"Serving chronicle report at {url}", flush=True)
-    print(f"Data dir: {data_dir}", flush=True)
-    print("AI Q&A: POST /api/ask  {\"question\": \"...\"}", flush=True)
+    print(f"Repo: {repo_path}", flush=True)
+    print(f"Data: {data_dir}", flush=True)
+    print("APIs: /api/ask  /api/event/<id>/explore  /api/decision/<id>/explore  /api/diff", flush=True)
     if open_browser:
         webbrowser.open(url)
     try:

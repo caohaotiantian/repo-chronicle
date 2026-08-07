@@ -1,6 +1,17 @@
 import "./styles.css";
 import { renderMarkdown } from "./markdown";
-import { createEvolution, type EvoFrame, type EvoManifest } from "./evolution";
+import type { EvoFrame, EvoManifest } from "./evolution";
+import {
+  fetchDecisionExplore,
+  fetchEventExplore,
+  mountExplorePanel,
+  type ExplorePayload,
+} from "./explore";
+import {
+  VIZ_CATALOG,
+  renderVizMode,
+  type VizModeId,
+} from "./viz_modes";
 import type { AnimFrame, Bundle } from "./types";
 
 async function loadJSON<T>(url: string): Promise<T> {
@@ -55,7 +66,6 @@ function narrativeFor(
 function localFileUrl(repoPath: string | undefined, rel: string): string {
   if (!repoPath) return "";
   const abs = `${repoPath.replace(/\/$/, "")}/${rel}`.replace(/\\/g, "/");
-  // VS Code / Cursor deep link
   return `vscode://file${abs.startsWith("/") ? abs : `/${abs}`}`;
 }
 
@@ -111,6 +121,10 @@ async function main() {
     manifest = null;
   }
 
+  const modFrames = frames.filter(
+    (f) => f.modules && f.modules.length
+  ) as EvoFrame[];
+
   const repoPath = bundle.meta.repo_path || manifest?.repo_path || "";
   const metrics = bundle.facts.metrics;
   const dateRange = (metrics.date_range as string[] | undefined) || [];
@@ -132,23 +146,37 @@ async function main() {
     {
       role: "assistant",
       content:
-        "我可以结合 **本地 Git 编年**、**模块演进图**、以及同步到的 **PR/Issue** 回答问题。试试问模块热点或某次重构的原因。",
+        "我可以结合 **本地 Git 编年**、**模块演进图**、以及同步到的 **PR/Issue** 回答问题。打开关键事件可看变更文件、共变关系与 diff。",
     },
   ];
   let asking = false;
   let selected:
-    | { kind: "event" | "decision" | "pr" | "issue" | "module"; id: string; extra?: string }
+    | {
+        kind: "event" | "decision" | "pr" | "issue" | "module";
+        id: string;
+        extra?: string;
+      }
     | null = null;
-  let showRaw = false;
-  let evo: ReturnType<typeof createEvolution> | null = null;
-  let evoReady = false;
-  let liveFrame: EvoFrame | null = null;
+  let exploreCache = new Map<string, ExplorePayload>();
+  let exploreTeardown: (() => void) | null = null;
+  let exploreLoading = false;
+  let exploreError: string | null = null;
+
+  let vizMode: VizModeId = "hierarchy_treemap";
+  let frameIndex = Math.max(0, modFrames.length - 1);
+  let playing = false;
+  let playTimer: number | null = null;
+  let speed = 1;
+  let liveFrame: EvoFrame | null = modFrames[frameIndex] || null;
+  let showCatalog = true;
 
   function eventSummary(ev: Bundle["facts"]["events"][0]): string {
     const narr = narrativeFor(bundle!, "event_story", ev.id);
     if (narr) return oneLine(narr.replace(/^#+\s*.+\n*/, ""), 150);
     const n = (ev.linked_pr_ids || []).length;
-    return n ? `关联 ${n} 个 PR · ${(ev.paths || []).length} 路径` : `${ev.event_type}`;
+    return n
+      ? `关联 ${n} 个 PR · ${(ev.paths || []).length} 路径`
+      : `${ev.event_type}`;
   }
 
   function openItem(
@@ -156,15 +184,55 @@ async function main() {
     id: string,
     extra?: string
   ) {
+    exploreTeardown?.();
+    exploreTeardown = null;
+    exploreError = null;
+    exploreLoading = false;
     selected = { kind, id, extra };
-    showRaw = false;
     paintModal();
   }
 
   function closeModal() {
+    exploreTeardown?.();
+    exploreTeardown = null;
     selected = null;
     document.getElementById("backdrop")?.classList.remove("open");
     document.getElementById("modal")?.classList.remove("open");
+  }
+
+  async function loadExplore(kind: "event" | "decision", id: string) {
+    const key = `${kind}:${id}`;
+    if (exploreCache.has(key)) return exploreCache.get(key)!;
+    exploreLoading = true;
+    exploreError = null;
+    paintModalShell();
+    try {
+      const data =
+        kind === "event"
+          ? await fetchEventExplore(id)
+          : await fetchDecisionExplore(id);
+      exploreCache.set(key, data);
+      exploreLoading = false;
+      return data;
+    } catch (e) {
+      exploreLoading = false;
+      exploreError = String(e);
+      return null;
+    }
+  }
+
+  function paintModalShell() {
+    // partial re-render of explore zone only if present
+    const zone = document.getElementById("explore-zone");
+    if (!zone) {
+      paintModal();
+      return;
+    }
+    if (exploreLoading) {
+      zone.innerHTML = `<div class="muted small" style="padding:12px">解析变更文件与共变关系…</div>`;
+    } else if (exploreError) {
+      zone.innerHTML = `<div class="muted small" style="padding:12px">探索数据不可用：${esc(exploreError)}。请用 <code>repo-chronicle serve --path &lt;仓库&gt;</code> 启动。</div>`;
+    }
   }
 
   function paintModal() {
@@ -176,15 +244,19 @@ async function main() {
     }
     backdrop.classList.add("open");
     modal.classList.add("open");
+    modal.classList.toggle(
+      "modal-wide",
+      selected.kind === "event" || selected.kind === "decision"
+    );
 
     if (selected.kind === "module") {
       const mod = selected.id;
       const fr = liveFrame;
       const m = fr?.modules?.find((x) => x.id === mod);
-      const samplePaths = (fr ? [] : []) as string[];
-      // gather paths under module from a few top events
       const related = allEvents
-        .filter((e) => (e.paths || []).some((p) => p === mod || p.startsWith(mod + "/")))
+        .filter((e) =>
+          (e.paths || []).some((p) => p === mod || p.startsWith(mod + "/"))
+        )
         .slice(0, 5);
       modal.innerHTML = `
         <div class="modal-head">
@@ -232,7 +304,7 @@ async function main() {
         b.addEventListener("click", () => {
           const id = (b as HTMLElement).dataset.jumpEvent!;
           openItem("event", id);
-          evo?.seekEvent(id);
+          seekEvent(id);
         });
       });
       return;
@@ -270,7 +342,9 @@ async function main() {
     }
 
     if (selected.kind === "issue") {
-      const issue = (bundle!.facts.issues || []).find((i) => i.id === selected!.id);
+      const issue = (bundle!.facts.issues || []).find(
+        (i) => i.id === selected!.id
+      );
       if (!issue) return;
       modal.innerHTML = `
         <div class="modal-head">
@@ -297,6 +371,9 @@ async function main() {
       const linked = (ev.linked_pr_ids || [])
         .map((id) => prById.get(id))
         .filter(Boolean);
+      const cacheKey = `event:${ev.id}`;
+      const cached = exploreCache.get(cacheKey);
+
       modal.innerHTML = `
         <div class="modal-head">
           <div style="flex:1;min-width:0">
@@ -317,8 +394,6 @@ async function main() {
 ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join(", ")}` : ""}
             </div>
             <button type="button" class="details-toggle" id="seek-evo">在模块演进图中定位</button>
-            <button type="button" class="details-toggle" id="toggle-raw">${showRaw ? "隐藏路径" : "查看涉及路径"}</button>
-            <div class="details-panel" id="raw" style="display:${showRaw ? "block" : "none"}">${esc((ev.paths || []).slice(0, 50).join("\n"))}</div>
           </div>
           ${
             linked.length
@@ -331,15 +406,25 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
                   .join("")}</ul></div>`
               : ""
           }
+          <div class="block">
+            <div class="lbl">变更探索</div>
+            <div id="explore-zone">${
+              exploreLoading
+                ? `<div class="muted small">解析变更文件与共变关系…</div>`
+                : exploreError
+                  ? `<div class="muted small">探索数据不可用：${esc(exploreError)}</div>`
+                  : cached
+                    ? ""
+                    : `<div class="muted small">加载中…</div>`
+            }</div>
+          </div>
         </div>`;
       document.getElementById("modal-x")?.addEventListener("click", closeModal);
-      document.getElementById("toggle-raw")?.addEventListener("click", () => {
-        showRaw = !showRaw;
-        paintModal();
-      });
       document.getElementById("seek-evo")?.addEventListener("click", () => {
-        document.getElementById("evo-section")?.scrollIntoView({ behavior: "smooth" });
-        evo?.seekEvent(ev.id);
+        document
+          .getElementById("evo-section")
+          ?.scrollIntoView({ behavior: "smooth" });
+        seekEvent(ev.id);
         closeModal();
       });
       modal.querySelectorAll("[data-open-pr]").forEach((b) => {
@@ -347,12 +432,42 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
           openItem("pr", (b as HTMLElement).dataset.openPr!)
         );
       });
+
+      const zone = document.getElementById("explore-zone");
+      if (cached && zone) {
+        exploreTeardown?.();
+        exploreTeardown = mountExplorePanel(zone, {
+          data: cached,
+          repoPath,
+          localFileUrl,
+        });
+      } else if (!exploreLoading) {
+        void loadExplore("event", ev.id).then((data) => {
+          if (!selected || selected.kind !== "event" || selected.id !== ev.id)
+            return;
+          paintModal();
+          if (data) {
+            const z = document.getElementById("explore-zone");
+            if (z) {
+              exploreTeardown?.();
+              exploreTeardown = mountExplorePanel(z, {
+                data,
+                repoPath,
+                localFileUrl,
+              });
+            }
+          }
+        });
+      }
       return;
     }
 
+    // decision
     const d = bundle!.facts.decisions.find((x) => x.id === selected!.id)!;
     const narr = narrativeFor(bundle!, "decision_rationale", d.id);
-    const paths = d.paths || [];
+    const cacheKey = `decision:${d.id}`;
+    const cached = exploreCache.get(cacheKey);
+
     modal.innerHTML = `
       <div class="modal-head">
         <div style="flex:1;min-width:0">
@@ -374,19 +489,51 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
             )
             .join("")}</ul>
         </div>
-        ${
-          paths.length && repoPath
-            ? `<div class="block"><div class="lbl">本地文件</div><ul class="ev-list">${paths
-                .slice(0, 12)
-                .map(
-                  (p) =>
-                    `<li><a href="${esc(localFileUrl(repoPath, p))}">${esc(p)}</a></li>`
-                )
-                .join("")}</ul></div>`
-            : ""
-        }
+        <div class="block">
+          <div class="lbl">变更探索</div>
+          <div id="explore-zone">${
+            exploreLoading
+              ? `<div class="muted small">解析变更文件与共变关系…</div>`
+              : exploreError
+                ? `<div class="muted small">探索数据不可用：${esc(exploreError)}</div>`
+                : cached
+                  ? ""
+                  : `<div class="muted small">加载中…</div>`
+          }</div>
+        </div>
       </div>`;
     document.getElementById("modal-x")?.addEventListener("click", closeModal);
+
+    const zone = document.getElementById("explore-zone");
+    if (cached && zone) {
+      exploreTeardown?.();
+      exploreTeardown = mountExplorePanel(zone, {
+        data: cached,
+        repoPath,
+        localFileUrl,
+      });
+    } else if (!exploreLoading) {
+      void loadExplore("decision", d.id).then((data) => {
+        if (
+          !selected ||
+          selected.kind !== "decision" ||
+          selected.id !== d.id
+        )
+          return;
+        paintModal();
+        if (data) {
+          const z = document.getElementById("explore-zone");
+          if (z) {
+            exploreTeardown?.();
+            exploreTeardown = mountExplorePanel(z, {
+              data,
+              repoPath,
+              localFileUrl,
+            });
+          }
+        }
+      });
+    }
   }
 
   async function ask(question: string) {
@@ -408,10 +555,16 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
         content: data.answer || "（无回答）",
         sources: {
           events: (data.sources?.events || []).map(
-            (e: { id: string; title: string }) => ({ id: e.id, title: e.title })
+            (e: { id: string; title: string }) => ({
+              id: e.id,
+              title: e.title,
+            })
           ),
           decisions: (data.sources?.decisions || []).map(
-            (d: { id: string; title: string }) => ({ id: d.id, title: d.title })
+            (d: { id: string; title: string }) => ({
+              id: d.id,
+              title: d.title,
+            })
           ),
         },
       });
@@ -428,39 +581,109 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
     }
   }
 
-  function ensureEvo() {
-    if (evoReady || !manifest || !frames.length) return;
-    const svg = document.getElementById("evo-svg") as SVGSVGElement | null;
-    if (!svg) return;
-    // only use module treemap frames
-    const modFrames = frames.filter((f) => f.modules && f.modules.length) as EvoFrame[];
-    if (!modFrames.length) {
-      svg.innerHTML =
-        '<text x="40" y="40" fill="#7d8da3" font-size="14">无模块演进数据（请重新 export 生成 animation v2）</text>';
-      return;
+  function stopPlay() {
+    playing = false;
+    if (playTimer != null) {
+      window.clearInterval(playTimer);
+      playTimer = null;
     }
-    evo = createEvolution(svg, manifest, modFrames, {
-      onFrame: (fr) => {
-        liveFrame = fr;
-        const meta = document.getElementById("evo-meta");
-        const scrub = document.getElementById("evo-scrub") as HTMLInputElement | null;
-        if (meta && fr) {
-          meta.innerHTML = `<strong>${esc(fr.sha.slice(0, 10))}</strong> · ${esc(shortDate(fr.authored_at))} · ${esc(fr.summary || "")}`;
-        }
-        if (scrub && fr) scrub.value = String(fr.i);
-      },
-      onModuleClick: (modId, fr) => {
-        liveFrame = fr;
-        openItem("module", modId);
-      },
+    const btn = document.getElementById("evo-play");
+    if (btn) btn.textContent = "▶ 播放演进";
+  }
+
+  function startPlay() {
+    if (!modFrames.length) return;
+    playing = true;
+    const btn = document.getElementById("evo-play");
+    if (btn) btn.textContent = "⏸ 播放中";
+    if (playTimer != null) window.clearInterval(playTimer);
+    playTimer = window.setInterval(() => {
+      frameIndex = (frameIndex + 1) % modFrames.length;
+      paintViz();
+    }, Math.max(80, 420 / speed));
+  }
+
+  function seekEvent(eventId: string) {
+    if (!manifest) return;
+    const ev = manifest.events.find((e) => e.id === eventId);
+    if (!ev) return;
+    // find nearest frame by t
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < modFrames.length; i++) {
+      const d = Math.abs(modFrames[i].t - ev.t);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    frameIndex = best;
+    paintViz();
+  }
+
+  function seekCommitT(t: number) {
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < modFrames.length; i++) {
+      const d = Math.abs(modFrames[i].t - t);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    frameIndex = best;
+    paintViz();
+  }
+
+  function paintViz() {
+    const host = document.getElementById("viz-host");
+    const meta = document.getElementById("evo-meta");
+    const scrub = document.getElementById("evo-scrub") as HTMLInputElement | null;
+    const fr = modFrames[frameIndex] || null;
+    liveFrame = fr;
+    if (scrub) scrub.value = String(frameIndex);
+    if (meta && fr) {
+      meta.innerHTML = `<strong>${esc(fr.sha.slice(0, 10))}</strong> · ${esc(shortDate(fr.authored_at))} · ${esc(fr.summary || "")}`;
+    } else if (meta && !fr) {
+      meta.textContent = "无模块帧数据";
+    }
+    if (!host) return;
+    renderVizMode(host, vizMode, fr, modFrames, manifest, {
+      onSelectPath: (path) => openItem("module", path),
     });
-    evoReady = true;
+  }
+
+  function catalogHtml(): string {
+    return `<div class="viz-catalog ${showCatalog ? "open" : ""}" id="viz-catalog">
+      <div class="viz-catalog-head">
+        <strong>可视化方案（请选择偏好）</strong>
+        <button type="button" class="details-toggle" id="toggle-catalog">${showCatalog ? "收起说明" : "展开说明"}</button>
+      </div>
+      ${
+        showCatalog
+          ? `<div class="viz-cards">${VIZ_CATALOG.map(
+              (c) => `<button type="button" class="viz-card${c.id === vizMode ? " active" : ""}" data-viz="${c.id}">
+                <div class="viz-card-title">${esc(c.title)}</div>
+                <div class="viz-card-blurb">${esc(c.blurb)}</div>
+                <div class="viz-card-pros">${esc(c.pros)}</div>
+              </button>`
+            ).join("")}</div>`
+          : ""
+      }
+      <div class="viz-tabs">
+        ${VIZ_CATALOG.map(
+          (c) =>
+            `<button type="button" class="viz-tab${c.id === vizMode ? " active" : ""}" data-viz="${c.id}">${esc(c.title)}</button>`
+        ).join("")}
+      </div>
+    </div>`;
   }
 
   function render() {
     const events = allEvents.slice(0, showEventCount);
     const head = (bundle!.meta.head || "").slice(0, 8);
-    const frameCount = frames.filter((f) => f.modules?.length).length;
+    const frameCount = modFrames.length;
+    const modeInfo = VIZ_CATALOG.find((c) => c.id === vizMode);
 
     app.innerHTML = `
       <header class="topbar">
@@ -474,7 +697,7 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
         </div>
       </header>
 
-      <main class="main">
+      <main class="main main-wide">
         <section class="kpis">
           <div class="kpi"><span>提交</span><strong>${metrics.total_commits ?? "—"}</strong></div>
           <div class="kpi"><span>作者</span><strong>${metrics.total_authors ?? "—"}</strong></div>
@@ -489,23 +712,24 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
         }
 
         <div class="section-head" id="evo-section">
-          <h2>模块演进地图</h2>
-          <span class="hint">Treemap 随时间变化 · 点击模块联动本地路径</span>
+          <h2>模块结构 · 多视图</h2>
+          <span class="hint">${esc(modeInfo?.pros || "")} · 点击模块联动本地路径</span>
         </div>
         <section class="evo-panel">
-          <div class="evo-stage">
-            <svg id="evo-svg" width="100%" height="100%" preserveAspectRatio="xMidYMid meet"></svg>
+          ${catalogHtml()}
+          <div class="evo-stage-wrap">
+            <div class="evo-stage" id="viz-host"></div>
             <div class="evo-float" id="evo-meta">准备就绪</div>
           </div>
           <div class="evo-controls">
-            <button type="button" class="btn-send" id="evo-play" style="padding:8px 12px">▶ 播放演进</button>
+            <button type="button" class="btn-send" id="evo-play" style="padding:8px 12px">${playing ? "⏸ 播放中" : "▶ 播放演进"}</button>
             <button type="button" class="suggest" id="evo-pause">暂停</button>
-            <input id="evo-scrub" type="range" min="0" max="${Math.max(frameCount - 1, 0)}" value="0" style="flex:1;accent-color:var(--green)" />
+            <input id="evo-scrub" type="range" min="0" max="${Math.max(frameCount - 1, 0)}" value="${frameIndex}" style="flex:1;accent-color:var(--green)" />
             <select id="evo-speed" class="suggest" style="border-radius:8px">
-              <option value="0.5">0.5×</option>
-              <option value="1" selected>1×</option>
-              <option value="2">2×</option>
-              <option value="4">4×</option>
+              <option value="0.5" ${speed === 0.5 ? "selected" : ""}>0.5×</option>
+              <option value="1" ${speed === 1 ? "selected" : ""}>1×</option>
+              <option value="2" ${speed === 2 ? "selected" : ""}>2×</option>
+              <option value="4" ${speed === 4 ? "selected" : ""}>4×</option>
             </select>
           </div>
           <div class="evo-rail" id="evo-rail" title="事件与 PR 标记"></div>
@@ -513,13 +737,14 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
 
         <div class="section-head">
           <h2>时间线 · 关键事件</h2>
-          <span class="hint">精选重点，点击查看 · 可跳转演进图与 PR</span>
+          <span class="hint">点击查看变更文件、共变关系与 diff</span>
         </div>
         <div class="timeline">
           ${events
             .map((ev) => {
               const major = (ev.importance || 0) >= MAJOR;
               const prn = (ev.linked_pr_ids || []).length;
+              const pathN = (ev.paths || []).length;
               return `<div class="tl-item${major ? " major" : ""}">
               <div class="tl-card" data-kind="event" data-id="${esc(ev.id)}">
                 <div class="tl-meta">
@@ -527,6 +752,7 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
                   <span class="badge type">${esc(ev.event_type)}</span>
                   ${major ? '<span class="badge major">重点</span>' : ""}
                   ${prn ? `<span class="badge src">${prn} PR</span>` : ""}
+                  ${pathN ? `<span class="badge src">${pathN} 文件</span>` : ""}
                 </div>
                 <div class="tl-title">${esc(ev.title)}</div>
                 <div class="tl-summary">${esc(eventSummary(ev))}</div>
@@ -585,7 +811,7 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
 
         <div class="section-head">
           <h2>关键决策</h2>
-          <span class="hint">含 PR 挖掘的决策（source=pr）会标出</span>
+          <span class="hint">点击可查看关联文件、共变与 diff</span>
         </div>
         <div class="decision-list">
           ${topDecisions
@@ -697,55 +923,53 @@ ${linked.length ? `- **关联 PR**：${linked.map((p) => `#${p!.number}`).join("
         b.addEventListener("click", () => {
           const kind = (b as HTMLElement).dataset.railKind as "event" | "pr";
           const id = (b as HTMLElement).dataset.railId!;
-          if (kind === "event") evo?.seekEvent(id);
+          if (kind === "event") seekEvent(id);
           else {
             const pr = manifest!.pull_requests?.find((p) => p.id === id);
-            if (pr) evo?.seekCommitT(pr.t);
+            if (pr) seekCommitT(pr.t);
           }
           openItem(kind, id);
         });
       });
     }
 
-    // inject evo styles once
-    if (!document.getElementById("evo-css")) {
-      const st = document.createElement("style");
-      st.id = "evo-css";
-      st.textContent = `
-        .evo-panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:28px}
-        .evo-stage{position:relative;height:min(52vh,520px);background:radial-gradient(ellipse at 50% 40%,#152033, #0a0c10 70%)}
-        .evo-stage svg{width:100%;height:100%;display:block}
-        .evo-float{position:absolute;left:12px;top:12px;right:12px;font-size:12px;color:var(--secondary);
-          background:rgba(10,12,16,.75);border:1px solid var(--line);border-radius:999px;padding:6px 12px;
-          font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-        .evo-controls{display:flex;gap:10px;align-items:center;padding:10px 12px;border-top:1px solid var(--line);background:var(--surface-2)}
-        .evo-rail{position:relative;height:18px;margin:0 12px 12px;border-radius:8px;background:linear-gradient(90deg,#1a2230,#121820)}
-        .evo-rail .mark{position:absolute;top:3px;width:10px;height:10px;border-radius:50%;transform:translateX(-50%);border:0;padding:0}
-        .evo-rail .mark.ev{background:var(--blue);box-shadow:0 0 0 3px var(--blue-soft)}
-        .evo-rail .mark.pr{background:var(--violet);box-shadow:0 0 0 3px var(--violet-soft);border-radius:2px}
-        .empty-hint{color:var(--muted);font-size:13px;padding:12px;border:1px dashed var(--line);border-radius:12px}
-        .badge.major{background:var(--green-soft);color:var(--green)}
-      `;
-      document.head.appendChild(st);
-    }
-
     requestAnimationFrame(() => {
-      evoReady = false;
-      evo?.destroy();
-      evo = null;
-      ensureEvo();
+      paintViz();
       document.getElementById("evo-play")?.addEventListener("click", () => {
-        ensureEvo();
-        evo?.play();
+        if (playing) stopPlay();
+        else startPlay();
       });
       document.getElementById("evo-pause")?.addEventListener("click", () =>
-        evo?.pause()
+        stopPlay()
       );
       document.getElementById("evo-speed")?.addEventListener("change", (e) => {
-        evo?.setSpeed(Number((e.target as HTMLSelectElement).value));
+        speed = Number((e.target as HTMLSelectElement).value);
+        if (playing) startPlay();
       });
       document.getElementById("evo-scrub")?.addEventListener("input", (e) => {
-        evo?.seekIndex(Number((e.target as HTMLInputElement).value));
+        stopPlay();
+        frameIndex = Number((e.target as HTMLInputElement).value);
+        paintViz();
+      });
+      document.getElementById("toggle-catalog")?.addEventListener("click", () => {
+        showCatalog = !showCatalog;
+        render();
+      });
+      document.querySelectorAll("[data-viz]").forEach((b) => {
+        b.addEventListener("click", () => {
+          vizMode = (b as HTMLElement).dataset.viz as VizModeId;
+          paintViz();
+          // update active states without full re-render if possible
+          document.querySelectorAll("[data-viz]").forEach((el) => {
+            el.classList.toggle(
+              "active",
+              (el as HTMLElement).dataset.viz === vizMode
+            );
+          });
+          const hint = document.querySelector("#evo-section .hint");
+          const info = VIZ_CATALOG.find((c) => c.id === vizMode);
+          if (hint && info) hint.textContent = `${info.pros} · 点击模块联动本地路径`;
+        });
       });
     });
 
