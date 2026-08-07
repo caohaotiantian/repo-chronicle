@@ -30,7 +30,7 @@
 | P4 | 导出：报告数据 bundle + 动画帧清单 | `done` | 2026-08-07 | 2026-08-07 | tests/p4；export/serve CLI |
 | P5 | 交互报告 UI | `done` | 2026-08-07 | 2026-08-07 | report build + 时间线/列表/图谱/浮窗 |
 | P6 | Gource 级 GSAP 动画 | `done` | 2026-08-07 | 2026-08-07 | GSAP timeline + seek Event |
-| P7 | Skill + Lore 写 + 集成文档 | `doing` | 2026-08-07 | — | Skill+INTEGRATION；commit assist 待补 |
+| P7 | Skill + Lore 写 + 集成文档 | `done` | 2026-08-07 | 2026-08-07 | Skill + INTEGRATION + commit --assist dry-run |
 | P8 | 硬化与发布准备 | `todo` | — | — | 全量 gates |
 
 ---
@@ -179,3 +179,4 @@
 |------|------|
 | 2026-08-07 | 初版：对齐 D1–D6，九阶段产品路线 |
 | 2026-08-07 | 计划双评审 → 补全 docs/contracts/*；P0 验收通过；进入 P1 |
+| 2026-08-07 | P0–P7 实现与提交；jiuwenswarm 真实仓验证（200 commits） |
