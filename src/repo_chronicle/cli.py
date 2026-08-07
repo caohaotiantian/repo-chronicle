@@ -10,8 +10,10 @@ import typer
 from repo_chronicle import __version__
 from repo_chronicle.git.extractor import GitError
 from repo_chronicle.json_out import emit_error, emit_success
+from repo_chronicle.export.bundle import export_report
 from repo_chronicle.pipeline import init_repo, overview, update_repo
 from repo_chronicle import query_api
+from repo_chronicle.serve import serve_report
 
 app = typer.Typer(
     name="repo-chronicle",
@@ -213,6 +215,49 @@ def query_search(
     else:
         for h in data["hits"]:
             typer.echo(f"{h['kind']} {h['id']}: {h['title']}")
+
+
+@app.command("export")
+def export_cmd(
+    path: Optional[Path] = typer.Option(None, "--path"),
+    out: Path = typer.Option(..., "--out", help="Output directory"),
+    skip_narrative: bool = typer.Option(False, "--skip-narrative"),
+    json_out: bool = typer.Option(True, "--json/--text"),
+) -> None:
+    """Export interactive report data bundle + animation frames."""
+    repo = _repo(path)
+    try:
+        data = export_report(repo, out, skip_narrative=skip_narrative)
+    except FileNotFoundError as e:
+        if json_out:
+            emit_error("export.report", "not_initialized", str(e))
+        raise typer.Exit(1) from e
+    except Exception as e:  # noqa: BLE001
+        if json_out:
+            emit_error("export.report", "internal", str(e))
+        raise typer.Exit(1) from e
+    if json_out:
+        emit_success("export.report", data)
+    else:
+        typer.echo(f"exported to {data['out_dir']}")
+
+
+@app.command("serve")
+def serve_cmd(
+    path: Optional[Path] = typer.Option(None, "--path"),
+    port: int = typer.Option(8787, "--port"),
+    data_dir: Optional[Path] = typer.Option(
+        None, "--data-dir", help="Pre-exported report dir; default exports to .repo-chronicle/export"
+    ),
+) -> None:
+    """Serve exported report (static) on localhost."""
+    repo = _repo(path)
+    try:
+        serve_report(repo, port=port, data_dir=data_dir)
+    except FileNotFoundError as e:
+        emit_error("serve", "not_initialized", str(e))
+    except Exception as e:  # noqa: BLE001
+        emit_error("serve", "internal", str(e))
 
 
 if __name__ == "__main__":

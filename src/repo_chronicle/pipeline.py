@@ -21,6 +21,7 @@ from repo_chronicle.git.extractor import (
 )
 from repo_chronicle.models import IndexResult
 from repo_chronicle.analyze.pipeline import run_analysis
+from repo_chronicle.narrative.composer import compose_narrative
 from repo_chronicle.platforms.sync import sync_platforms
 from repo_chronicle.store.db import Store
 
@@ -53,6 +54,11 @@ def init_repo(
                 run_analysis(repo_path, store, cfg)
             except Exception as e:  # noqa: BLE001
                 warnings.append(f"analysis_error:{e}")
+            try:
+                nr = compose_narrative(repo_path, store, cfg)
+                warnings.extend(nr.get("warnings") or [])
+            except Exception as e:  # noqa: BLE001
+                warnings.append(f"narrative_error:{e}")
             duration = int((time.perf_counter() - t0) * 1000)
             return IndexResult(
                 action=action,
@@ -115,6 +121,11 @@ def update_repo(
                     run_analysis(repo_path, store, cfg)
                 except Exception as e:  # noqa: BLE001
                     warnings.append(f"analysis_error:{e}")
+                try:
+                    nr = compose_narrative(repo_path, store, cfg)
+                    warnings.extend(nr.get("warnings") or [])
+                except Exception as e:  # noqa: BLE001
+                    warnings.append(f"narrative_error:{e}")
             if commits_n == 0 and not prs_n and not issues_n:
                 warnings.append("already_up_to_date")
             duration = int((time.perf_counter() - t0) * 1000)

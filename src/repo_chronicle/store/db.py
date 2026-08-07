@@ -260,6 +260,56 @@ class Store:
         ).fetchone()
         return {"enabled": True, "blocks_count": int(row["n"]), "stale": False}
 
+    def list_narrative_blocks(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT id, slot, ref_id, text, inputs_hash, model, generated_at
+            FROM narrative_blocks
+            """
+        ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "slot": r["slot"],
+                "ref_id": r["ref_id"],
+                "text": r["text"],
+                "inputs_hash": r["inputs_hash"],
+                "model": r["model"],
+                "generated_at": int(r["generated_at"]),
+            }
+            for r in rows
+        ]
+
+    def upsert_narrative_blocks(self, rows: list[dict[str, Any]]) -> None:
+        self._conn.execute("BEGIN")
+        try:
+            for r in rows:
+                self._conn.execute(
+                    """
+                    INSERT INTO narrative_blocks(
+                      id, slot, ref_id, text, inputs_hash, model, generated_at
+                    ) VALUES(?,?,?,?,?,?,?)
+                    ON CONFLICT(id) DO UPDATE SET
+                      text=excluded.text,
+                      inputs_hash=excluded.inputs_hash,
+                      model=excluded.model,
+                      generated_at=excluded.generated_at
+                    """,
+                    (
+                        r["id"],
+                        r["slot"],
+                        r.get("ref_id"),
+                        r["text"],
+                        r["inputs_hash"],
+                        r.get("model"),
+                        int(r["generated_at"]),
+                    ),
+                )
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+
     def build_overview(self, config: dict[str, Any]) -> OverviewData:
         head = self.get_meta("head_sha") or ""
         indexed_at = self.get_meta("last_full_index_at") or ""
