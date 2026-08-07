@@ -31,10 +31,15 @@ def test_export_bundle_and_animation(tmp_path: Path) -> None:
     bundle = out / "chronicle.bundle.json"
     assert bundle.is_file()
     data = json.loads(bundle.read_text(encoding="utf-8"))
-    assert data["version"] == 1
+    assert data["version"] == 2
     assert "facts" in data and "narrative" in data
     assert "metrics" in data["facts"]
+    assert "pull_requests" in data["facts"]
+    assert data["meta"].get("repo_path")
     assert (out / "animation" / "manifest.json").is_file()
+    man = json.loads((out / "animation" / "manifest.json").read_text(encoding="utf-8"))
+    assert man.get("kind") == "module_treemap"
     frames = (out / "animation" / "frames.ndjson").read_text(encoding="utf-8").strip()
     assert frames
+    assert "modules" in frames.splitlines()[0]
     assert result["bundle"] == "chronicle.bundle.json"

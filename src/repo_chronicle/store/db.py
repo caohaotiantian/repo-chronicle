@@ -417,6 +417,73 @@ class Store:
             for r in rows
         ]
 
+    def list_pull_requests_export(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT id, platform, number, title, body, state, draft, author_login,
+                   base_ref, head_ref, merged_at, url
+            FROM pull_requests
+            ORDER BY COALESCE(merged_at, 0) DESC, number DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        out = []
+        for r in rows:
+            shas = [
+                x["sha"]
+                for x in self._conn.execute(
+                    "SELECT sha FROM pr_commit_links WHERE pr_id=?",
+                    (r["id"],),
+                ).fetchall()
+            ]
+            out.append(
+                {
+                    "id": r["id"],
+                    "platform": r["platform"],
+                    "number": int(r["number"]),
+                    "title": r["title"],
+                    "body": (r["body"] or "")[:2000],
+                    "state": r["state"],
+                    "draft": bool(r["draft"]),
+                    "author": r["author_login"],
+                    "base_ref": r["base_ref"],
+                    "head_ref": r["head_ref"],
+                    "merged_at": r["merged_at"],
+                    "url": r["url"],
+                    "linked_commit_shas": shas[:30],
+                }
+            )
+        return out
+
+    def list_issues_export(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT id, platform, number, title, body, state, labels_json,
+                   author_login, created_at, closed_at, url
+            FROM issues
+            ORDER BY COALESCE(created_at, 0) DESC, number DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "platform": r["platform"],
+                "number": int(r["number"]),
+                "title": r["title"],
+                "body": (r["body"] or "")[:1500],
+                "state": r["state"],
+                "labels": json.loads(r["labels_json"] or "[]"),
+                "author": r["author_login"],
+                "created_at": r["created_at"],
+                "closed_at": r["closed_at"],
+                "url": r["url"],
+            }
+            for r in rows
+        ]
+
     def hot_paths(self, limit: int = 80) -> list[str]:
         rows = self._conn.execute(
             """

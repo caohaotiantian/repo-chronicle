@@ -88,8 +88,9 @@ def test_full_agent_cli_surface(tmp_path: Path) -> None:
     bundle = out / "chronicle.bundle.json"
     assert bundle.is_file()
     data = json.loads(bundle.read_text(encoding="utf-8"))
-    assert data["version"] == 1
+    assert data["version"] == 2
     assert "facts" in data and "narrative" in data
+    assert "pull_requests" in data["facts"]
     assert (out / "animation" / "manifest.json").is_file()
     assert (out / "animation" / "frames.ndjson").is_file()
     assert exp["bundle"] == "chronicle.bundle.json"

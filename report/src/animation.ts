@@ -61,7 +61,7 @@ export function createAnimation(
     const end = Math.max(0, Math.min(i, frames.length - 1));
     for (let j = 0; j <= end; j++) {
       const f = frames[j];
-      for (const op of f.ops) {
+      for (const op of f.ops || []) {
         const color = authorColor.get(op.author_id) || "#4e9af5";
         if (op.op === "del") {
           live.delete(op.path);

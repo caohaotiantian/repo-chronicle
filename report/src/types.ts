@@ -2,6 +2,8 @@ export type Bundle = {
   version: number;
   meta: {
     head: string;
+    repo_path?: string;
+    repo_name?: string;
     generated_at: string;
     locale?: string;
   };
@@ -24,6 +26,7 @@ export type Bundle = {
       authored_at: string;
       paths: string[];
       importance: number;
+      linked_pr_ids?: string[];
     }>;
     decisions: Array<{
       id: string;
@@ -35,6 +38,29 @@ export type Bundle = {
       source_type: string;
       evidence: Array<{ kind: string; ref: string; quote: string }>;
       paths: string[];
+    }>;
+    pull_requests?: Array<{
+      id: string;
+      platform: string;
+      number: number;
+      title: string;
+      body?: string;
+      state: string;
+      author?: string;
+      url?: string;
+      linked_commit_shas?: string[];
+      merged_at?: number | null;
+    }>;
+    issues?: Array<{
+      id: string;
+      platform: string;
+      number: number;
+      title: string;
+      body?: string;
+      state: string;
+      labels?: string[];
+      author?: string;
+      url?: string;
     }>;
     graph: {
       nodes: Array<{ id: string; type: string; label: string }>;
@@ -51,6 +77,7 @@ export type Bundle = {
     }>;
   };
   animation: {
+    kind?: string;
     manifest: string;
     frames: string;
   };
@@ -58,11 +85,28 @@ export type Bundle = {
 
 export type AnimManifest = {
   animation_version: number;
+  kind?: string;
+  repo_path?: string;
   t0: number;
   t1: number;
   duration_ms: number;
   keyframe_count?: number;
-  events: Array<{ id: string; t: number; label: string; path_prefix: string }>;
+  events: Array<{
+    id: string;
+    t: number;
+    label: string;
+    event_type?: string;
+    importance?: number;
+    linked_pr_ids?: string[];
+  }>;
+  pull_requests?: Array<{
+    id: string;
+    t: number;
+    number: number;
+    title: string;
+    url?: string;
+    state?: string;
+  }>;
   authors: Array<{ id: string; name: string; color: string }>;
 };
 
@@ -70,5 +114,17 @@ export type AnimFrame = {
   i: number;
   t: number;
   sha: string;
-  ops: Array<{ op: string; path: string; author_id: string; old_path?: string }>;
+  summary?: string;
+  author_id?: string;
+  authored_at?: string;
+  modules?: Array<{
+    id: string;
+    weight: number;
+    delta?: number;
+    files?: number;
+    adds?: number;
+    dels?: number;
+  }>;
+  /** legacy ring frames */
+  ops?: Array<{ op: string; path: string; author_id: string; old_path?: string }>;
 };

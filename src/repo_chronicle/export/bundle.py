@@ -40,13 +40,18 @@ def export_report(
         epochs = store.list_epochs()
         events = store.query_timeline(limit=1000)["events"]
         decisions = store.query_why(limit=200)["decisions"]
+        pull_requests = store.list_pull_requests_export(limit=100)
+        issues = store.list_issues_export(limit=100)
         start, end = store.date_range()
         metrics = {
             "total_commits": store.commit_count(),
             "total_authors": store.author_count(),
             "date_range": [start, end],
             "total_files_touched": store.files_touched(),
+            "pull_requests": len(pull_requests),
+            "issues": len(issues),
         }
+
         # graph
         edges = store._conn.execute(
             "SELECT src_type, src_id, dst_type, dst_id, rel FROM graph_edges LIMIT 5000"
@@ -88,9 +93,11 @@ def export_report(
         files_written.extend(anim.get("files", []))
 
         bundle = {
-            "version": 1,
+            "version": 2,
             "meta": {
                 "head": store.get_meta("head_sha") or "",
+                "repo_path": str(repo_path),
+                "repo_name": repo_path.name,
                 "generated_at": datetime.now(tz=timezone.utc).strftime(
                     "%Y-%m-%dT%H:%M:%SZ"
                 ),
@@ -103,6 +110,8 @@ def export_report(
                 "epochs": epochs,
                 "events": events,
                 "decisions": decisions,
+                "pull_requests": pull_requests,
+                "issues": issues,
                 "graph": {
                     "nodes": list(nodes.values()),
                     "edges": edge_list,
@@ -128,6 +137,7 @@ def export_report(
                 ],
             },
             "animation": {
+                "kind": "module_treemap",
                 "manifest": "animation/manifest.json",
                 "frames": "animation/frames.ndjson",
             },
