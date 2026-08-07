@@ -47,11 +47,25 @@ repo-chronicle commit --assist --constraint "…" --rejected "…|reason"  # 默
 
 浅克隆约 200 commits 时，本机 `init` 约 0.7s 量级；export 生成 `chronicle.bundle.json` + 动画帧 + UI。
 
-## 开发
+## 文档
+
+| 文档 | 内容 |
+|------|------|
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 安装、配置、查询、报告 |
+| [docs/SAMPLE_REPORT.md](docs/SAMPLE_REPORT.md) | jiuwenswarm 样例验收 |
+| [docs/contracts/](docs/contracts/) | CLI/Schema/平台/动画契约 |
+| [CHANGELOG.md](CHANGELOG.md) | 版本变更 |
+| [docs/PRODUCT_ROADMAP.md](docs/PRODUCT_ROADMAP.md) | 阶段进度 |
+
+## 开发与门禁
 
 ```bash
 uv sync
+bash scripts/gates.sh
+# 或分步：
 uv run pytest -q
-cd report && pnpm test && pnpm build
 uv run python scripts/validate_skill.py
+uv run python scripts/check_licenses.py
+cd report && pnpm test && pnpm build
+uv run python scripts/bench_index.py /path/to/repo --clean --json
 ```

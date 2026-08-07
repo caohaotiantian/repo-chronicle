@@ -59,6 +59,15 @@ def rev_parse_head(repo: Path) -> str:
     return _run_git(repo, "rev-parse", "HEAD").strip()
 
 
+def estimate_commit_count(repo: Path) -> int:
+    """Fast count of commits reachable from HEAD."""
+    out = _run_git(repo, "rev-list", "--count", "HEAD").strip()
+    try:
+        return int(out)
+    except ValueError:
+        return 0
+
+
 def is_ancestor(repo: Path, maybe_ancestor: str, tip: str = "HEAD") -> bool:
     proc = subprocess.run(
         ["git", "-C", str(repo), "merge-base", "--is-ancestor", maybe_ancestor, tip],

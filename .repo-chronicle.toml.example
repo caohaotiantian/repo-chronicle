@@ -2,6 +2,9 @@
 schema_version = 1
 
 [git]
+# max_commits = 50000
+auto_sample_threshold = 20000
+sample_every_n_commits = 1
 
 [platforms]
 enabled = true
@@ -19,6 +22,10 @@ enabled = true
 locale = "zh-CN"
 provider = "openai_compatible"
 api_key_env = "REPO_CHRONICLE_LLM_API_KEY"
+# provider = "none"   # force rule-based narrative
+# provider = "ollama"
+# base_url = "http://127.0.0.1:11434"
+# model = "llama3.2"
 
 [analysis]
 epoch_gap_days = 45

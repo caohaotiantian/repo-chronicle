@@ -20,7 +20,12 @@ SCHEMA_VERSION = 1
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "schema_version": SCHEMA_VERSION,
-    "git": {},
+    "git": {
+        # None = no hard cap. auto_sample_threshold triggers denser animation sampling.
+        # "max_commits": 50000,
+        "auto_sample_threshold": 20000,
+        "sample_every_n_commits": 1,
+    },
     "platforms": {
         "enabled": True,
         "github": {"enabled": True, "token_env": "GITHUB_TOKEN"},

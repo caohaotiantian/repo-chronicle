@@ -15,10 +15,12 @@ from repo_chronicle.config import (
 from repo_chronicle.git.extractor import (
     GitError,
     assert_git_repo,
+    estimate_commit_count,
     extract_commits,
     is_ancestor,
     rev_parse_head,
 )
+from repo_chronicle.git.scale import plan_scale
 from repo_chronicle.models import IndexResult
 from repo_chronicle.analyze.pipeline import run_analysis
 from repo_chronicle.narrative.composer import compose_narrative
@@ -43,9 +45,28 @@ def init_repo(
 
     with Store(repo_path) as store:
         try:
-            stats = extract_commits(repo_path)
-            n = store.replace_all_commits(stats.commits, stats.head)
             cfg = load_config(repo_path)
+            estimate = estimate_commit_count(repo_path)
+            scale = plan_scale(estimate, cfg)
+            if scale.mode != "full":
+                warnings.append(
+                    f"scale_mode={scale.mode};max_commits={scale.max_commits};"
+                    f"sample_every={scale.sample_every_n_commits}"
+                )
+            # Persist scale into effective config for animation export
+            cfg = {
+                **cfg,
+                "animation": {
+                    **cfg.get("animation", {}),
+                    "sample_every_n_commits": scale.sample_every_n_commits,
+                    "max_paths": scale.max_paths,
+                    "max_keyframes": scale.max_keyframes,
+                },
+            }
+            stats = extract_commits(repo_path, max_count=scale.max_commits)
+            n = store.replace_all_commits(stats.commits, stats.head)
+            store.set_meta("scale_mode", scale.mode)
+            store.set_meta("commit_estimate", str(estimate))
             prs_n, issues_n, pw = sync_platforms(
                 repo_path, store, cfg, require=require_platforms
             )
@@ -94,9 +115,11 @@ def update_repo(
             head = rev_parse_head(repo_path)
             commits_n = 0
             need_analysis = False
+            cfg = load_config(repo_path)
+            scale = plan_scale(estimate_commit_count(repo_path), cfg)
             if since and not is_ancestor(repo_path, since, "HEAD"):
                 # history rewrite — full replace
-                stats = extract_commits(repo_path)
+                stats = extract_commits(repo_path, max_count=scale.max_commits)
                 commits_n = store.replace_all_commits(stats.commits, stats.head)
                 head = stats.head
                 warnings.append("history_rewritten_full_reindex")
@@ -111,7 +134,6 @@ def update_repo(
                 head = stats.head
                 need_analysis = commits_n > 0
 
-            cfg = load_config(repo_path)
             prs_n, issues_n, pw = sync_platforms(
                 repo_path, store, cfg, require=require_platforms
             )
