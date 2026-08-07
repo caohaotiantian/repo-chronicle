@@ -1,8 +1,6 @@
 import "./styles.css";
-import type { AnimFrame, AnimManifest, Bundle } from "./types";
-import { createAnimation, type AnimController } from "./animation";
-
-/* ── data loaders ───────────────────────────────────── */
+import { renderMarkdown } from "./markdown";
+import type { Bundle } from "./types";
 
 async function loadJSON<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -10,15 +8,27 @@ async function loadJSON<T>(url: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-async function loadFrames(url: string): Promise<AnimFrame[]> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`failed to load ${url}`);
-  const text = await res.text();
-  return text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => JSON.parse(l) as AnimFrame);
+function esc(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function md(text: string): string {
+  if (!text) return "";
+  return renderMarkdown(text);
+}
+
+function shortDate(iso?: string): string {
+  if (!iso) return "—";
+  return iso.slice(0, 10);
+}
+
+function oneLine(text: string, n = 140): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  return t.length > n ? t.slice(0, n - 1) + "…" : t;
 }
 
 function narrativeFor(
@@ -32,139 +42,25 @@ function narrativeFor(
   return b?.text || "";
 }
 
-function shortDate(iso: string | undefined): string {
-  if (!iso) return "—";
-  return iso.slice(0, 10);
-}
-
-function esc(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function matchQuery(q: string, ...parts: (string | null | undefined)[]): boolean {
-  if (!q) return true;
-  const n = q.toLowerCase();
-  return parts.some((p) => (p || "").toLowerCase().includes(n));
-}
-
-/* ── graph ──────────────────────────────────────────── */
-
-function renderGraph(
-  el: HTMLElement,
-  graph: Bundle["facts"]["graph"],
-  highlight?: string
-) {
-  el.innerHTML = "";
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("width", "100%");
-  svg.setAttribute("height", "100%");
-  svg.setAttribute("viewBox", "0 0 400 200");
-
-  let nodes = graph.nodes;
-  if (highlight) {
-    const related = new Set<string>([highlight]);
-    for (const e of graph.edges) {
-      if (e.source === highlight) related.add(e.target);
-      if (e.target === highlight) related.add(e.source);
-    }
-    nodes = graph.nodes.filter((n) => related.has(n.id)).slice(0, 40);
-    if (nodes.length < 2) nodes = graph.nodes.slice(0, 40);
-  } else {
-    nodes = graph.nodes.slice(0, 48);
-  }
-
-  const W = 400;
-  const H = 200;
-  const pos = new Map<string, { x: number; y: number }>();
-  nodes.forEach((n, i) => {
-    const ang = (i / Math.max(nodes.length, 1)) * Math.PI * 2 - Math.PI / 2;
-    const r = 70 + (i % 3) * 12;
-    pos.set(n.id, {
-      x: W / 2 + Math.cos(ang) * r,
-      y: H / 2 + Math.sin(ang) * r * 0.85,
-    });
-  });
-
-  const idSet = new Set(nodes.map((n) => n.id));
-  for (const e of graph.edges) {
-    if (!idSet.has(e.source) || !idSet.has(e.target)) continue;
-    const a = pos.get(e.source)!;
-    const b = pos.get(e.target)!;
-    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-    line.setAttribute("x1", String(a.x));
-    line.setAttribute("y1", String(a.y));
-    line.setAttribute("x2", String(b.x));
-    line.setAttribute("y2", String(b.y));
-    const hi =
-      highlight && (e.source === highlight || e.target === highlight);
-    line.setAttribute("stroke", hi ? "#3ecf8e" : "#2a3548");
-    line.setAttribute("stroke-width", hi ? "1.5" : "1");
-    line.setAttribute("opacity", hi ? "0.9" : "0.5");
-    svg.appendChild(line);
-  }
-
-  for (const n of nodes) {
-    const p = pos.get(n.id)!;
-    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    const isHi = n.id === highlight;
-    c.setAttribute("cx", String(p.x));
-    c.setAttribute("cy", String(p.y));
-    c.setAttribute("r", isHi ? "6" : "3.5");
-    c.setAttribute(
-      "fill",
-      isHi
-        ? "#3ecf8e"
-        : n.type === "decision"
-          ? "#c4a1e8"
-          : n.type === "event"
-            ? "#5b9fd4"
-            : "#7d8da3"
-    );
-    g.appendChild(c);
-    if (isHi || nodes.length <= 16) {
-      const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
-      t.setAttribute("x", String(p.x));
-      t.setAttribute("y", String(p.y + 14));
-      t.setAttribute("text-anchor", "middle");
-      t.setAttribute("fill", "#7d8da3");
-      t.setAttribute("font-size", "8");
-      t.setAttribute("font-family", "JetBrains Mono, monospace");
-      t.textContent = (n.label || n.id).slice(0, 18);
-      g.appendChild(t);
-    }
-    svg.appendChild(g);
-  }
-  el.appendChild(svg);
-}
-
-/* ── app state ──────────────────────────────────────── */
-
-type TabId = "timeline" | "decisions" | "animation";
-type SortMode = "importance" | "time" | "confidence";
-
-type State = {
-  tab: TabId;
-  query: string;
-  eventType: string;
-  decisionStatus: string;
-  sort: SortMode;
-  selected:
-    | { kind: "event"; id: string }
-    | { kind: "decision"; id: string }
-    | null;
-  heroExpanded: boolean;
+type ChatMsg = {
+  role: "user" | "assistant";
+  content: string;
+  sources?: {
+    events: Array<{ id: string; title: string }>;
+    decisions: Array<{ id: string; title: string }>;
+  };
 };
 
-/* ── main ───────────────────────────────────────────── */
+const SUGGESTIONS = [
+  "这个项目整体经历了哪些阶段？",
+  "最近有哪些重要变更？",
+  "有哪些架构相关的决策？",
+  "为什么会引入某项重构？",
+];
 
 async function main() {
-  const root = document.getElementById("app")!;
-  root.innerHTML = `<div class="boot"><div class="spinner"></div><p>加载编年史数据…</p></div>`;
+  const app = document.getElementById("app")!;
+  app.innerHTML = `<div class="boot"><div class="spinner"></div><p>加载编年史…</p></div>`;
 
   const candidates = [
     "./chronicle.bundle.json",
@@ -172,669 +68,456 @@ async function main() {
     "../chronicle.bundle.json",
   ];
   let bundle: Bundle | null = null;
-  let base = "./";
   for (const c of candidates) {
     try {
       bundle = await loadJSON<Bundle>(c);
-      base = c.replace(/chronicle\.bundle\.json$/, "");
       break;
     } catch {
       /* next */
     }
   }
-
   if (!bundle) {
-    root.innerHTML = `<div class="boot">
+    app.innerHTML = `<div class="boot">
       <h1>repo-chronicle</h1>
-      <p>未找到 chronicle.bundle.json。请先导出报告数据：</p>
-      <pre>repo-chronicle export --path &lt;repo&gt; --out ./report-data
-# 将 bundle / animation / 构建后的 dist 一并 serve</pre>
+      <p>未找到数据文件。请先：</p>
+      <pre>repo-chronicle serve --path &lt;repo&gt; --port 8787</pre>
     </div>`;
     return;
   }
 
-  const manifest = await loadJSON<AnimManifest>(base + bundle.animation.manifest);
-  const frames = await loadFrames(base + bundle.animation.frames);
-
-  const state: State = {
-    tab: "timeline",
-    query: "",
-    eventType: "all",
-    decisionStatus: "all",
-    sort: "importance",
-    selected: null,
-    heroExpanded: false,
-  };
-
-  let anim: AnimController | null = null;
-  let animReady = false;
-
   const metrics = bundle.facts.metrics;
   const dateRange = (metrics.date_range as string[] | undefined) || [];
   const abstract = narrativeFor(bundle, "repo_abstract", null);
-  const eventTypes = [
-    "all",
-    ...Array.from(new Set(bundle.facts.events.map((e) => e.event_type))).sort(),
+
+  // Focus: top events by importance, not raw dump
+  const MAJOR_THRESHOLD = 0.35;
+  const allEvents = [...bundle.facts.events].sort(
+    (a, b) => (b.importance || 0) - (a.importance || 0)
+  );
+  let showEventCount = Math.min(12, allEvents.length);
+
+  const topDecisions = [...bundle.facts.decisions]
+    .sort((a, b) => (b.confidence || 0) - (a.confidence || 0))
+    .slice(0, 8);
+
+  const chat: ChatMsg[] = [
+    {
+      role: "assistant",
+      content:
+        "我可以基于本仓库的**编年事件**与**决策证据**回答问题。尽量问「为什么 / 何时 / 有哪些关键变更」。",
+    },
   ];
-  const statuses = [
-    "all",
-    ...Array.from(new Set(bundle.facts.decisions.map((d) => d.status))).sort(),
-  ];
+  let asking = false;
+  let selected:
+    | { kind: "event"; id: string }
+    | { kind: "decision"; id: string }
+    | null = null;
+  let showRawDetails = false;
 
-  function filteredEvents() {
-    let list = [...bundle!.facts.events];
-    if (state.eventType !== "all") {
-      list = list.filter((e) => e.event_type === state.eventType);
-    }
-    if (state.query) {
-      list = list.filter((e) =>
-        matchQuery(state.query, e.title, e.event_type, e.primary_sha, ...(e.paths || []))
-      );
-    }
-    if (state.sort === "importance") {
-      list.sort((a, b) => (b.importance || 0) - (a.importance || 0));
-    } else {
-      list.sort((a, b) => (a.authored_at || "").localeCompare(b.authored_at || ""));
-    }
-    return list;
+  function eventSummary(ev: Bundle["facts"]["events"][0]): string {
+    const narr = narrativeFor(bundle!, "event_story", ev.id);
+    if (narr) return oneLine(narr.replace(/^#+\s*.+\n*/, ""), 160);
+    return `${ev.event_type} · ${(ev.paths || []).length} 个路径`;
   }
 
-  function filteredDecisions() {
-    let list = [...bundle!.facts.decisions];
-    if (state.decisionStatus !== "all") {
-      list = list.filter((d) => d.status === state.decisionStatus);
-    }
-    if (state.query) {
-      list = list.filter((d) =>
-        matchQuery(
-          state.query,
-          d.title,
-          d.decision,
-          d.context,
-          d.source_type,
-          ...(d.paths || [])
-        )
-      );
-    }
-    if (state.sort === "confidence") {
-      list.sort((a, b) => (b.confidence || 0) - (a.confidence || 0));
-    } else if (state.sort === "time") {
-      /* keep original-ish order by id suffix */
-      list.sort((a, b) => a.id.localeCompare(b.id));
-    } else {
-      list.sort((a, b) => (b.confidence || 0) - (a.confidence || 0));
-    }
-    return list;
+  function decisionLine(d: Bundle["facts"]["decisions"][0]): string {
+    const narr = narrativeFor(bundle!, "decision_rationale", d.id);
+    if (narr) return oneLine(narr.replace(/^#+\s*.+\n*/, ""), 150);
+    return oneLine(d.decision || d.context || "", 150);
   }
 
-  function openDetail(
-    kind: "event" | "decision",
-    id: string,
-    opts?: { seek?: boolean }
-  ) {
-    state.selected = { kind, id };
-    renderDrawer();
-    if (kind === "event" && opts?.seek !== false && anim) {
-      anim.seekEvent(id);
-    }
-    // sync list highlights
-    document.querySelectorAll(".list-item").forEach((el) => {
-      const e = el as HTMLElement;
-      e.classList.toggle(
-        "active",
-        e.dataset.kind === kind && e.dataset.id === id
-      );
-    });
+  function openItem(kind: "event" | "decision", id: string) {
+    selected = { kind, id };
+    showRawDetails = false;
+    paintModal();
   }
 
-  function closeDetail() {
-    state.selected = null;
-    document.getElementById("drawer")?.classList.remove("open");
+  function closeModal() {
+    selected = null;
     document.getElementById("backdrop")?.classList.remove("open");
-    document.querySelectorAll(".list-item.active").forEach((el) =>
-      el.classList.remove("active")
-    );
+    document.getElementById("modal")?.classList.remove("open");
   }
 
-  function renderDrawer() {
-    const drawer = document.getElementById("drawer")!;
+  function paintModal() {
     const backdrop = document.getElementById("backdrop")!;
-    if (!state.selected) {
-      drawer.classList.remove("open");
-      backdrop.classList.remove("open");
+    const modal = document.getElementById("modal")!;
+    if (!selected) {
+      closeModal();
       return;
     }
-    drawer.classList.add("open");
     backdrop.classList.add("open");
+    modal.classList.add("open");
 
-    if (state.selected.kind === "event") {
-      const ev = bundle!.facts.events.find((e) => e.id === state.selected!.id);
-      if (!ev) return;
+    if (selected.kind === "event") {
+      const ev = bundle!.facts.events.find((e) => e.id === selected!.id)!;
       const narr = narrativeFor(bundle!, "event_story", ev.id);
-      drawer.innerHTML = `
-        <div class="drawer-head">
-          <div class="titles">
+      modal.innerHTML = `
+        <div class="modal-head">
+          <div style="flex:1;min-width:0">
             <span class="badge type">${esc(ev.event_type)}</span>
-            <span class="badge fact">event</span>
-            <h2>${esc(ev.title)}</h2>
+            ${(ev.importance || 0) >= MAJOR_THRESHOLD ? '<span class="badge major">重点</span>' : ""}
+            <h3>${esc(ev.title)}</h3>
           </div>
-          <button class="drawer-close" type="button" id="drawer-close" aria-label="关闭">✕</button>
+          <button type="button" class="modal-close" id="modal-x">✕</button>
         </div>
-        <div class="drawer-body">
-          <div class="section">
-            <div class="section-label"><span class="badge narr">Narrative</span> 叙事解读</div>
-            <div class="narr-block prose emphasis">${esc(narr || "暂无 LLM 叙事。可在 export 时启用模型，或由 Agent 基于 facts 撰写。")}</div>
+        <div class="modal-body">
+          <div class="block">
+            <div class="lbl">叙事</div>
+            <div class="md">${md(narr || "_暂无专门叙事，以下为事件摘要。_")}</div>
           </div>
-          <div class="section">
-            <div class="section-label"><span class="badge fact">Facts</span> 结构化事实</div>
-            <div class="fact-block">
-              <dl class="kv">
-                <dt>ID</dt><dd>${esc(ev.id)}</dd>
-                <dt>Commit</dt><dd>${esc(ev.primary_sha)}</dd>
-                <dt>时间</dt><dd>${esc(ev.authored_at)}</dd>
-                <dt>重要度</dt><dd>${(ev.importance ?? 0).toFixed(2)}</dd>
-                <dt>路径数</dt><dd>${ev.paths?.length ?? 0}</dd>
-              </dl>
+          <div class="block">
+            <div class="lbl">要点</div>
+            <div class="md">
+              - **时间**：${esc(shortDate(ev.authored_at))}
+              - **类型**：${esc(ev.event_type)}
+              - **重要度**：${(ev.importance ?? 0).toFixed(2)}
             </div>
+            <button type="button" class="details-toggle" id="toggle-raw">${showRawDetails ? "隐藏技术细节" : "查看技术细节（commit / 路径）"}</button>
+            <div class="details-panel" id="raw" style="display:${showRawDetails ? "block" : "none"}">commit: ${esc(ev.primary_sha)}
+paths (${(ev.paths || []).length}):
+${esc((ev.paths || []).slice(0, 40).join("\n"))}${(ev.paths || []).length > 40 ? "\n…" : ""}</div>
           </div>
-          <div class="section">
-            <div class="section-label">影响路径</div>
-            <div class="path-chips">${(ev.paths || [])
-              .slice(0, 40)
-              .map((p) => `<span title="${esc(p)}">${esc(p)}</span>`)
-              .join("")}${(ev.paths?.length || 0) > 40 ? `<span>+${ev.paths!.length - 40}</span>` : ""}</div>
-          </div>
-          <div class="section">
-            <div class="section-label">关联图谱</div>
-            <div class="graph-box" id="drawer-graph"></div>
-          </div>
-          <button type="button" class="btn btn-primary" id="btn-seek-event">在动画中定位此事件</button>
         </div>`;
-      renderGraph(
-        drawer.querySelector("#drawer-graph") as HTMLElement,
-        bundle!.facts.graph,
-        ev.id
-      );
-      drawer.querySelector("#drawer-close")!.addEventListener("click", closeDetail);
-      drawer.querySelector("#btn-seek-event")!.addEventListener("click", () => {
-        state.tab = "animation";
-        render();
-        ensureAnim();
-        anim?.seekEvent(ev.id);
-      });
     } else {
-      const d = bundle!.facts.decisions.find((x) => x.id === state.selected!.id);
-      if (!d) return;
+      const d = bundle!.facts.decisions.find((x) => x.id === selected!.id)!;
       const narr = narrativeFor(bundle!, "decision_rationale", d.id);
-      drawer.innerHTML = `
-        <div class="drawer-head">
-          <div class="titles">
-            <span class="badge status-${esc(d.status)}">${esc(d.status)}</span>
-            <span class="badge type">${esc(d.source_type)}</span>
-            <span class="badge fact">decision</span>
-            <h2>${esc(d.title)}</h2>
+      modal.innerHTML = `
+        <div class="modal-head">
+          <div style="flex:1;min-width:0">
+            <span class="badge ${esc(d.status)}">${esc(d.status)}</span>
+            <span class="badge src">${esc(d.source_type)}</span>
+            <h3>${esc(d.title)}</h3>
           </div>
-          <button class="drawer-close" type="button" id="drawer-close" aria-label="关闭">✕</button>
+          <button type="button" class="modal-close" id="modal-x">✕</button>
         </div>
-        <div class="drawer-body">
-          <div class="section">
-            <div class="section-label"><span class="badge narr">Narrative</span> 叙事解读</div>
-            <div class="narr-block prose emphasis">${esc(narr || "暂无叙事块。")}</div>
-          </div>
-          <div class="section">
-            <div class="section-label"><span class="badge fact">Facts</span> 决策正文</div>
-            <div class="fact-block prose">${esc(d.decision || "—")}</div>
+        <div class="modal-body">
+          <div class="block">
+            <div class="lbl">叙事</div>
+            <div class="md">${md(narr || d.decision || "_无叙事_")} </div>
           </div>
           ${
-            d.context
-              ? `<div class="section">
-            <div class="section-label">上下文 Context</div>
-            <div class="prose">${esc(d.context)}</div>
-          </div>`
+            d.decision && narr
+              ? `<div class="block"><div class="lbl">决策摘要</div><div class="md">${md(d.decision)}</div></div>`
               : ""
           }
-          <div class="section">
-            <div class="section-label">元数据</div>
-            <div class="fact-block">
-              <dl class="kv">
-                <dt>置信度</dt><dd>${(d.confidence ?? 0).toFixed(2)}</dd>
-                <dt>来源</dt><dd>${esc(d.source_type)}</dd>
-                <dt>ID</dt><dd>${esc(d.id)}</dd>
-              </dl>
-            </div>
-          </div>
-          <div class="section">
-            <div class="section-label">证据 Evidence（${d.evidence?.length || 0}）</div>
-            <ul class="evidence-list">
+          <div class="block">
+            <div class="lbl">证据（${d.evidence?.length || 0}）</div>
+            <ul class="ev-list">
               ${(d.evidence || [])
+                .slice(0, 6)
                 .map(
                   (e) => `<li>
-                <div class="kind">${esc(e.kind)} · ${esc(e.ref)}</div>
-                <div class="quote">${esc(e.quote || "")}</div>
+                <div class="k">${esc(e.kind)} · ${esc(e.ref)}</div>
+                <div class="q">${esc(e.quote || "")}</div>
               </li>`
                 )
-                .join("") || "<li class='quote'>无证据记录</li>"}
+                .join("") || "<li class='q'>无证据</li>"}
             </ul>
-          </div>
-          ${
-            d.paths?.length
-              ? `<div class="section">
-            <div class="section-label">相关路径</div>
-            <div class="path-chips">${d.paths
-              .slice(0, 30)
-              .map((p) => `<span title="${esc(p)}">${esc(p)}</span>`)
-              .join("")}</div>
-          </div>`
-              : ""
-          }
-          <div class="section">
-            <div class="section-label">关联图谱</div>
-            <div class="graph-box" id="drawer-graph"></div>
+            <button type="button" class="details-toggle" id="toggle-raw">${showRawDetails ? "隐藏上下文" : "查看完整上下文"}</button>
+            <div class="details-panel" id="raw" style="display:${showRawDetails ? "block" : "none"}">${esc(d.context || "（无）")}</div>
           </div>
         </div>`;
-      renderGraph(
-        drawer.querySelector("#drawer-graph") as HTMLElement,
-        bundle!.facts.graph,
-        d.id
-      );
-      drawer.querySelector("#drawer-close")!.addEventListener("click", closeDetail);
     }
-  }
-
-  function ensureAnim() {
-    if (animReady) return;
-    const canvas = document.getElementById("canvas") as HTMLCanvasElement | null;
-    if (!canvas) return;
-    anim = createAnimation(canvas, manifest, frames, (t) => {
-      const lab = document.getElementById("tick-label");
-      const scrub = document.getElementById("scrub") as HTMLInputElement | null;
-      if (lab) lab.textContent = `t=${t}`;
-      if (scrub) scrub.value = String(t);
-      const fr = frames.find((f) => f.t === t) || frames.find((f) => f.t >= t);
-      const shaEl = document.getElementById("frame-sha");
-      if (shaEl && fr) shaEl.textContent = fr.sha.slice(0, 10);
+    document.getElementById("modal-x")?.addEventListener("click", closeModal);
+    document.getElementById("toggle-raw")?.addEventListener("click", () => {
+      showRawDetails = !showRawDetails;
+      paintModal();
     });
-    animReady = true;
   }
 
-  function renderTimelineList() {
-    const events = filteredEvents();
-    const byEpoch = new Map<string, typeof events>();
-    for (const e of events) {
-      const k = e.epoch_id || "unknown";
-      if (!byEpoch.has(k)) byEpoch.set(k, []);
-      byEpoch.get(k)!.push(e);
-    }
-
-    const epochs = bundle!.facts.epochs;
-    let html = "";
-    if (!events.length) {
-      html = `<div class="empty-state">没有匹配的事件。试试清空筛选或搜索词。</div>`;
-    } else if (epochs.length) {
-      for (const ep of epochs) {
-        const list = byEpoch.get(ep.id) || [];
-        if (!list.length && state.query) continue;
-        html += `<div class="epoch-block">
-          <div class="epoch-title">
-            <div class="id">${esc(ep.id)}</div>
-            <div class="range">${shortDate(ep.start)} → ${shortDate(ep.end)}</div>
-            <div class="commits">${ep.commit_count} commits · ${list.length} 事件显示中</div>
-          </div>`;
-        list.forEach((ev, i) => {
-          html += eventItem(ev, i);
+  async function ask(question: string) {
+    if (!question.trim() || asking) return;
+    chat.push({ role: "user", content: question.trim() });
+    asking = true;
+    render();
+    try {
+      const res = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: question.trim() }),
+      });
+      if (!res.ok) {
+        // static file server fallback
+        const local = localAnswer(question.trim());
+        chat.push({ role: "assistant", content: local.content, sources: local.sources });
+      } else {
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || "ask failed");
+        chat.push({
+          role: "assistant",
+          content: data.answer || "（无回答）",
+          sources: {
+            events: (data.sources?.events || []).map(
+              (e: { id: string; title: string }) => ({
+                id: e.id,
+                title: e.title,
+              })
+            ),
+            decisions: (data.sources?.decisions || []).map(
+              (d: { id: string; title: string }) => ({
+                id: d.id,
+                title: d.title,
+              })
+            ),
+          },
         });
-        html += `</div>`;
       }
-      // orphan events
-      const orphan = byEpoch.get("unknown") || [];
-      orphan.forEach((ev, i) => {
-        html += eventItem(ev, i);
+    } catch (e) {
+      const local = localAnswer(question.trim());
+      chat.push({
+        role: "assistant",
+        content:
+          local.content +
+          `\n\n_（AI 接口不可用时已降级为本地检索：${String(e).slice(0, 80)}）_`,
+        sources: local.sources,
       });
-    } else {
-      events.forEach((ev, i) => {
-        html += eventItem(ev, i);
-      });
+    } finally {
+      asking = false;
+      render();
+      const box = document.getElementById("chat-msgs");
+      if (box) box.scrollTop = box.scrollHeight;
     }
-    return html;
   }
 
-  function eventItem(
-    ev: Bundle["facts"]["events"][0],
-    i: number
-  ): string {
-    const active =
-      state.selected?.kind === "event" && state.selected.id === ev.id
-        ? " active"
-        : "";
-    return `<div class="list-item${active}" data-kind="event" data-id="${esc(ev.id)}" role="button" tabindex="0">
-      <div class="rank">${i + 1}</div>
-      <div>
-        <div class="title">${esc(ev.title)}</div>
-        <div class="meta-row">
-          <span class="badge type">${esc(ev.event_type)}</span>
-          <span class="badge fact">${(ev.paths || []).length} paths</span>
-        </div>
-      </div>
-      <div class="side">${shortDate(ev.authored_at)}<br/>★ ${(ev.importance ?? 0).toFixed(2)}</div>
-    </div>`;
-  }
+  function localAnswer(q: string): ChatMsg {
+    const ql = q.toLowerCase();
+    const events = bundle!.facts.events
+      .filter(
+        (e) =>
+          e.title.toLowerCase().includes(ql) ||
+          (e.event_type || "").includes(ql) ||
+          ql.split(/\s+/).some((t) => t.length > 1 && e.title.toLowerCase().includes(t))
+      )
+      .slice(0, 5);
+    const decisions = bundle!.facts.decisions
+      .filter(
+        (d) =>
+          d.title.toLowerCase().includes(ql) ||
+          (d.decision || "").toLowerCase().includes(ql) ||
+          ql.split(/\s+/).some(
+            (t) =>
+              t.length > 1 &&
+              (d.title.toLowerCase().includes(t) ||
+                (d.decision || "").toLowerCase().includes(t))
+          )
+      )
+      .slice(0, 5);
 
-  function renderDecisionList() {
-    const list = filteredDecisions();
-    if (!list.length) {
-      return `<div class="empty-state">没有匹配的决策。</div>`;
-    }
-    return list
-      .map((d, i) => {
-        const active =
-          state.selected?.kind === "decision" && state.selected.id === d.id
-            ? " active"
-            : "";
-        return `<div class="list-item${active}" data-kind="decision" data-id="${esc(d.id)}" role="button" tabindex="0">
-          <div class="rank">${i + 1}</div>
-          <div>
-            <div class="title">${esc(d.title)}</div>
-            <div class="meta-row">
-              <span class="badge status-${esc(d.status)}">${esc(d.status)}</span>
-              <span class="badge type">${esc(d.source_type)}</span>
-              <span class="badge fact">${d.evidence?.length || 0} evidence</span>
-            </div>
-          </div>
-          <div class="side">${(d.confidence ?? 0).toFixed(2)}</div>
-        </div>`;
-      })
-      .join("");
-  }
-
-  function bindListClicks(container: HTMLElement) {
-    container.querySelectorAll(".list-item").forEach((el) => {
-      const node = el as HTMLElement;
-      const activate = () => {
-        const kind = node.dataset.kind as "event" | "decision";
-        const id = node.dataset.id!;
-        openDetail(kind, id);
+    if (!events.length && !decisions.length) {
+      // default: top story
+      const tops = allEvents.slice(0, 5);
+      return {
+        role: "assistant",
+        content:
+          `未精确命中「${q}」。以下是按重要度排序的关键事件，可点来源查看：\n\n` +
+          tops.map((e) => `- **${e.title}**（${shortDate(e.authored_at)}）`).join("\n"),
+        sources: {
+          events: tops.map((e) => ({ id: e.id, title: e.title })),
+          decisions: [],
+        },
       };
-      node.addEventListener("click", activate);
-      node.addEventListener("keydown", (e) => {
-        if ((e as KeyboardEvent).key === "Enter") activate();
-      });
-    });
+    }
+    const lines = ["根据本地索引检索到的相关内容：\n"];
+    for (const e of events) {
+      lines.push(`### 事件：${e.title}\n- 时间：${shortDate(e.authored_at)}\n- 类型：${e.event_type}\n`);
+    }
+    for (const d of decisions) {
+      lines.push(
+        `### 决策：${d.title}\n- 状态：${d.status} · 来源：${d.source_type}\n- ${(d.decision || "").slice(0, 200)}\n`
+      );
+    }
+    return {
+      role: "assistant",
+      content: lines.join("\n"),
+      sources: {
+        events: events.map((e) => ({ id: e.id, title: e.title })),
+        decisions: decisions.map((d) => ({ id: d.id, title: d.title })),
+      },
+    };
   }
 
   function render() {
-    const headSha = (bundle!.meta.head || "").slice(0, 8);
-    root.innerHTML = `
-      <header class="app-header">
+    const events = allEvents.slice(0, showEventCount);
+    const head = (bundle!.meta.head || "").slice(0, 8);
+
+    app.innerHTML = `
+      <header class="topbar">
         <div class="brand">
-          <div class="brand-mark">RC</div>
+          <div class="logo">RC</div>
           <div>
-            <h1>repo-chronicle</h1>
-            <div class="sub">head ${esc(headSha)} · ${shortDate(dateRange[0])} → ${shortDate(dateRange[1])}</div>
+            <h1>项目演进编年史</h1>
+            <p>${shortDate(dateRange[0])} → ${shortDate(dateRange[1])} · ${head}</p>
           </div>
-        </div>
-        <div class="header-actions">
-          <label class="search-box">
-            <span aria-hidden="true">⌕</span>
-            <input id="global-search" type="search" placeholder="搜索事件、决策、路径…" value="${esc(state.query)}" />
-            <kbd>/</kbd>
-          </label>
         </div>
       </header>
 
-      <section class="kpi-strip">
-        <div class="kpi" style="--kpi-accent:#5b9fd4">
-          <div class="label">Commits</div>
-          <div class="value">${metrics.total_commits ?? "—"}</div>
-          <div class="hint">${metrics.total_authors ?? "—"} 位作者</div>
-        </div>
-        <div class="kpi" style="--kpi-accent:#3ecf8e">
-          <div class="label">Files</div>
-          <div class="value">${metrics.total_files_touched ?? "—"}</div>
-          <div class="hint">触及路径</div>
-        </div>
-        <div class="kpi" style="--kpi-accent:#5b9fd4">
-          <div class="label">Events</div>
-          <div class="value">${bundle!.facts.events.length}</div>
-          <div class="hint">${bundle!.facts.epochs.length} 个时代</div>
-        </div>
-        <div class="kpi" style="--kpi-accent:#c4a1e8">
-          <div class="label">Decisions</div>
-          <div class="value">${bundle!.facts.decisions.length}</div>
-          <div class="hint">含证据锚定</div>
-        </div>
-      </section>
+      <main class="main">
+        <section class="kpis">
+          <div class="kpi"><span>提交</span><strong>${metrics.total_commits ?? "—"}</strong></div>
+          <div class="kpi"><span>作者</span><strong>${metrics.total_authors ?? "—"}</strong></div>
+          <div class="kpi"><span>关键事件</span><strong>${bundle!.facts.events.length}</strong></div>
+          <div class="kpi"><span>决策</span><strong>${bundle!.facts.decisions.length}</strong></div>
+        </section>
 
-      ${
-        abstract
-          ? `<section class="hero">
-        <div class="hero-head">
-          <h2>仓库叙事 · Narrative</h2>
-          <button type="button" class="btn-link" id="hero-toggle">${state.heroExpanded ? "收起" : "展开全文"}</button>
+        ${
+          abstract
+            ? `<section class="story">
+          <div class="label">总览叙事</div>
+          <div class="md">${md(abstract)}</div>
+        </section>`
+            : ""
+        }
+
+        <div class="section-head">
+          <h2>时间线 · 关键事件</h2>
+          <span class="hint">按重要度精选，点击查看说明</span>
         </div>
-        <div class="hero-body${state.heroExpanded ? "" : " collapsed"}" id="hero-body">${esc(abstract)}</div>
-      </section>`
-          : ""
-      }
-
-      <div class="workspace">
-        <nav class="tabs" role="tablist">
-          <button type="button" class="tab${state.tab === "timeline" ? " active" : ""}" data-tab="timeline">
-            编年时间线<span class="count">${bundle!.facts.events.length}</span>
-          </button>
-          <button type="button" class="tab${state.tab === "decisions" ? " active" : ""}" data-tab="decisions">
-            关键决策<span class="count">${bundle!.facts.decisions.length}</span>
-          </button>
-          <button type="button" class="tab${state.tab === "animation" ? " active" : ""}" data-tab="animation">
-            演进动画
-          </button>
-        </nav>
-
-        <div class="view${state.tab === "timeline" ? " active" : ""}" id="view-timeline">
-          <div class="panel-toolbar">
-            <div class="chip-group" id="event-type-chips">
-              ${eventTypes
-                .map(
-                  (t) =>
-                    `<button type="button" class="chip${state.eventType === t ? " active" : ""}" data-etype="${esc(t)}">${t === "all" ? "全部类型" : esc(t)}</button>`
-                )
-                .join("")}
-            </div>
-            <select class="select-sort" id="event-sort">
-              <option value="importance" ${state.sort === "importance" ? "selected" : ""}>按重要度</option>
-              <option value="time" ${state.sort === "time" ? "selected" : ""}>按时间</option>
-            </select>
-          </div>
-          <div class="view-split">
-            <div class="card">
-              <div class="card-head"><h3>事件列表</h3><span class="badge fact">${filteredEvents().length} 项</span></div>
-              <div class="card-body" id="event-list">${renderTimelineList()}</div>
-            </div>
-            <div class="card">
-              <div class="card-head"><h3>阅读指引</h3></div>
-              <div class="card-body" style="padding:16px">
-                <p class="prose">点击左侧事件打开详情抽屉：右侧为 <span class="badge narr">Narrative</span> 叙事，左侧/中部为 <span class="badge fact">Facts</span> 与证据。</p>
-                <p class="prose" style="margin-top:12px">高重要度事件优先展示重构、大范围变更与发布节点。可用顶部搜索过滤路径关键字。</p>
-                <p class="prose" style="margin-top:12px;color:var(--muted);font-size:13px">快捷键：<kbd>/</kbd> 聚焦搜索 · <kbd>Esc</kbd> 关闭抽屉 · <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 切换页签</p>
+        <div class="timeline" id="timeline">
+          ${events
+            .map((ev) => {
+              const major = (ev.importance || 0) >= MAJOR_THRESHOLD;
+              return `<div class="tl-item${major ? " major" : ""}">
+              <div class="tl-card" data-kind="event" data-id="${esc(ev.id)}">
+                <div class="tl-meta">
+                  <span class="badge date">${shortDate(ev.authored_at)}</span>
+                  <span class="badge type">${esc(ev.event_type)}</span>
+                  ${major ? '<span class="badge major">重点</span>' : ""}
+                </div>
+                <div class="tl-title">${esc(ev.title)}</div>
+                <div class="tl-summary md">${md(eventSummary(ev))}</div>
               </div>
-            </div>
-          </div>
+            </div>`;
+            })
+            .join("")}
         </div>
+        ${
+          showEventCount < allEvents.length
+            ? `<button type="button" class="show-more" id="more-events">显示更多事件（${allEvents.length - showEventCount}）</button>`
+            : ""
+        }
 
-        <div class="view${state.tab === "decisions" ? " active" : ""}" id="view-decisions">
-          <div class="panel-toolbar">
-            <div class="chip-group" id="status-chips">
-              ${statuses
-                .map(
-                  (s) =>
-                    `<button type="button" class="chip${state.decisionStatus === s ? " active" : ""}" data-status="${esc(s)}">${s === "all" ? "全部状态" : esc(s)}</button>`
-                )
-                .join("")}
-            </div>
-            <select class="select-sort" id="decision-sort">
-              <option value="confidence" ${state.sort === "confidence" || state.sort === "importance" ? "selected" : ""}>按置信度</option>
-              <option value="time" ${state.sort === "time" ? "selected" : ""}>按 ID</option>
-            </select>
-          </div>
-          <div class="card" style="flex:1;min-height:420px">
-            <div class="card-head"><h3>决策清单</h3><span class="badge narr">${filteredDecisions().length} 项</span></div>
-            <div class="card-body" id="decision-list">${renderDecisionList()}</div>
-          </div>
+        <div class="section-head">
+          <h2>关键决策</h2>
+          <span class="hint">高置信 / 有证据优先</span>
         </div>
-
-        <div class="view${state.tab === "animation" ? " active" : ""}" id="view-animation">
-          <div class="stage-wrap">
-            <div class="stage-canvas-area">
-              <canvas id="canvas"></canvas>
-              <div class="stage-overlay">
-                <div class="pill" id="frame-sha">—</div>
-                <div class="pill">${manifest.authors?.length || 0} authors · ${manifest.keyframe_count || frames.length} frames</div>
+        <div class="decision-list" id="decisions">
+          ${topDecisions
+            .map(
+              (d) => `<div class="dec-card" data-kind="decision" data-id="${esc(d.id)}">
+              <div class="title">${esc(d.title)}</div>
+              <div class="right">${(d.confidence ?? 0).toFixed(2)}</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <span class="badge ${esc(d.status)}">${esc(d.status)}</span>
+                <span class="badge src">${esc(d.source_type)}</span>
               </div>
-            </div>
-            <div class="controls-bar">
-              <button type="button" class="btn btn-primary" id="btn-play">▶ 播放</button>
-              <button type="button" class="btn" id="btn-pause">⏸ 暂停</button>
-              <div class="scrub-wrap">
-                <input id="scrub" type="range" min="0" max="${manifest.t1}" value="0" />
-                <span class="t-label" id="tick-label">t=0</span>
-              </div>
-              <select class="speed-select" id="speed" title="播放速度">
-                <option value="0.5">0.5×</option>
-                <option value="1" selected>1×</option>
-                <option value="2">2×</option>
-                <option value="4">4×</option>
-              </select>
-            </div>
+              <div class="one-liner">${esc(decisionLine(d))}</div>
+            </div>`
+            )
+            .join("")}
+        </div>
+      </main>
+
+      <aside class="chat">
+        <div class="chat-head">
+          <h2>AI 问答</h2>
+          <p>基于本页编年 facts 与决策证据。请用 <code>repo-chronicle serve</code> 启动以启用模型回答。</p>
+        </div>
+        <div class="chat-msgs" id="chat-msgs">
+          ${chat
+            .map(
+              (m) => `<div class="msg ${m.role}">
+              <div class="bubble md">${md(m.content)}</div>
+              ${
+                m.sources &&
+                (m.sources.events.length || m.sources.decisions.length)
+                  ? `<div class="sources">来源
+                  ${m.sources.events
+                    .map(
+                      (e) =>
+                        `<button type="button" data-src-event="${esc(e.id)}">事件 · ${esc(e.title)}</button>`
+                    )
+                    .join("")}
+                  ${m.sources.decisions
+                    .map(
+                      (d) =>
+                        `<button type="button" data-src-decision="${esc(d.id)}">决策 · ${esc(d.title)}</button>`
+                    )
+                    .join("")}
+                </div>`
+                  : ""
+              }
+            </div>`
+            )
+            .join("")}
+          ${asking ? `<div class="typing">正在检索并生成回答…</div>` : ""}
+        </div>
+        <div class="suggests">
+          ${SUGGESTIONS.map(
+            (s) => `<button type="button" class="suggest" data-q="${esc(s)}">${esc(s)}</button>`
+          ).join("")}
+        </div>
+        <div class="chat-input">
+          <textarea id="q" placeholder="例如：最近一次大重构是为了什么？" ${asking ? "disabled" : ""}></textarea>
+          <div class="row">
+            <span class="hint">Enter 发送 · Shift+Enter 换行</span>
+            <button type="button" class="btn-send" id="send" ${asking ? "disabled" : ""}>提问</button>
           </div>
         </div>
-      </div>
+      </aside>
 
-      <div class="drawer-backdrop" id="backdrop"></div>
-      <aside class="drawer" id="drawer" aria-hidden="true"></aside>
+      <div class="modal-backdrop" id="backdrop"></div>
+      <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
     `;
 
-    // tabs
-    root.querySelectorAll(".tab").forEach((t) => {
-      t.addEventListener("click", () => {
-        state.tab = (t as HTMLElement).dataset.tab as TabId;
-        animReady = false;
-        anim?.destroy();
-        anim = null;
-        render();
-        if (state.tab === "animation") {
-          requestAnimationFrame(() => ensureAnim());
-        }
+    // bindings
+    document.querySelectorAll("[data-kind]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const kind = (el as HTMLElement).dataset.kind as "event" | "decision";
+        const id = (el as HTMLElement).dataset.id!;
+        openItem(kind, id);
       });
     });
-
-    // search
-    const search = document.getElementById("global-search") as HTMLInputElement;
-    search?.addEventListener("input", () => {
-      state.query = search.value.trim();
-      // soft re-render lists only
-      const el = document.getElementById("event-list");
-      const dl = document.getElementById("decision-list");
-      if (el) {
-        el.innerHTML = renderTimelineList();
-        bindListClicks(el);
-      }
-      if (dl) {
-        dl.innerHTML = renderDecisionList();
-        bindListClicks(dl);
-      }
-    });
-
-    document.getElementById("hero-toggle")?.addEventListener("click", () => {
-      state.heroExpanded = !state.heroExpanded;
-      const body = document.getElementById("hero-body");
-      const btn = document.getElementById("hero-toggle");
-      if (body) body.classList.toggle("collapsed", !state.heroExpanded);
-      if (btn) btn.textContent = state.heroExpanded ? "收起" : "展开全文";
-    });
-
-    document.querySelectorAll("[data-etype]").forEach((c) => {
-      c.addEventListener("click", () => {
-        state.eventType = (c as HTMLElement).dataset.etype || "all";
-        render();
-      });
-    });
-    document.querySelectorAll("[data-status]").forEach((c) => {
-      c.addEventListener("click", () => {
-        state.decisionStatus = (c as HTMLElement).dataset.status || "all";
-        render();
-      });
-    });
-
-    document.getElementById("event-sort")?.addEventListener("change", (e) => {
-      state.sort = (e.target as HTMLSelectElement).value as SortMode;
+    document.getElementById("more-events")?.addEventListener("click", () => {
+      showEventCount = Math.min(allEvents.length, showEventCount + 12);
       render();
     });
-    document.getElementById("decision-sort")?.addEventListener("change", (e) => {
-      state.sort = (e.target as HTMLSelectElement).value as SortMode;
-      render();
+    document.getElementById("backdrop")?.addEventListener("click", closeModal);
+    document.querySelectorAll("[data-q]").forEach((b) => {
+      b.addEventListener("click", () =>
+        ask((b as HTMLElement).dataset.q || "")
+      );
+    });
+    document.querySelectorAll("[data-src-event]").forEach((b) => {
+      b.addEventListener("click", () =>
+        openItem("event", (b as HTMLElement).dataset.srcEvent!)
+      );
+    });
+    document.querySelectorAll("[data-src-decision]").forEach((b) => {
+      b.addEventListener("click", () =>
+        openItem("decision", (b as HTMLElement).dataset.srcDecision!)
+      );
     });
 
-    const el = document.getElementById("event-list");
-    const dl = document.getElementById("decision-list");
-    if (el) bindListClicks(el);
-    if (dl) bindListClicks(dl);
+    const ta = document.getElementById("q") as HTMLTextAreaElement | null;
+    const send = () => {
+      if (!ta) return;
+      const v = ta.value;
+      ta.value = "";
+      ask(v);
+    };
+    document.getElementById("send")?.addEventListener("click", send);
+    ta?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        send();
+      }
+    });
 
-    document.getElementById("backdrop")?.addEventListener("click", closeDetail);
-
-    if (state.tab === "animation") {
-      requestAnimationFrame(() => {
-        ensureAnim();
-        document.getElementById("btn-play")?.addEventListener("click", () => {
-          ensureAnim();
-          anim?.play();
-        });
-        document.getElementById("btn-pause")?.addEventListener("click", () =>
-          anim?.pause()
-        );
-        document.getElementById("speed")?.addEventListener("change", (e) => {
-          anim?.setSpeed(Number((e.target as HTMLSelectElement).value));
-        });
-        document.getElementById("scrub")?.addEventListener("input", (e) => {
-          anim?.seek(Number((e.target as HTMLInputElement).value));
-        });
-      });
-    }
-
-    if (state.selected) renderDrawer();
+    if (selected) paintModal();
   }
 
-  // keyboard
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      closeDetail();
-      return;
-    }
-    if (e.key === "/" && !(e.target instanceof HTMLInputElement)) {
-      e.preventDefault();
-      (document.getElementById("global-search") as HTMLInputElement | null)?.focus();
-    }
-    if (e.target instanceof HTMLInputElement) return;
-    if (e.key === "1") {
-      state.tab = "timeline";
-      animReady = false;
-      anim?.destroy();
-      anim = null;
-      render();
-    }
-    if (e.key === "2") {
-      state.tab = "decisions";
-      animReady = false;
-      anim?.destroy();
-      anim = null;
-      render();
-    }
-    if (e.key === "3") {
-      state.tab = "animation";
-      animReady = false;
-      anim?.destroy();
-      anim = null;
-      render();
-      requestAnimationFrame(() => ensureAnim());
-    }
+    if (e.key === "Escape") closeModal();
   });
 
   render();

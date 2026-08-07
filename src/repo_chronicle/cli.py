@@ -253,11 +253,12 @@ def serve_cmd(
     data_dir: Optional[Path] = typer.Option(
         None, "--data-dir", help="Pre-exported report dir; default exports to .repo-chronicle/export"
     ),
+    open_browser: bool = typer.Option(False, "--open"),
 ) -> None:
-    """Serve exported report (static) on localhost."""
+    """Serve interactive report + AI Q&A on localhost."""
     repo = _repo(path)
     try:
-        serve_report(repo, port=port, data_dir=data_dir)
+        serve_report(repo, port=port, data_dir=data_dir, open_browser=open_browser)
     except FileNotFoundError as e:
         emit_error("serve", "not_initialized", str(e))
     except Exception as e:  # noqa: BLE001
