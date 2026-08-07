@@ -62,9 +62,18 @@ repo-chronicle query why --path . --file src/foo --json
 repo-chronicle query why --path . --q "auth" --json
 repo-chronicle query history --path . --file src/foo --json
 repo-chronicle query search --path . --q "migrate" --json
+repo-chronicle query impact --path . --file src/foo --depth 2 --json
+repo-chronicle query tour --path . --json
+repo-chronicle query cochange --path . --json
 repo-chronicle export --path . --out ./report-data --json
 repo-chronicle serve --path . --port 8787
 ```
+
+| 查询 | 用途 |
+|------|------|
+| `impact --file` | 共变影响半径（BFS，非 AST 调用图） |
+| `tour` | 规则演进导览（epoch + 关键事件） |
+| `cochange` | 全局共变图 + 社区 + 架构层标签 |
 
 ## Rules
 
@@ -74,6 +83,7 @@ repo-chronicle serve --path . --port 8787
 - If index is stale vs HEAD, run `repo-chronicle update` first
 - Facts and narrative are separate: never present narrative as verified fact
 - When answering humans, prefer host-agent prose grounded in tool `facts` + `evidence`
+- `impact` is **co-change** blast radius, not import/call-graph dependency
 
 ## Integration
 
